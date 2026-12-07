@@ -8,6 +8,7 @@ import type GLTFResult from './interfaces/GLTFResult.ts'
 import { add_origin_markers, remove_origin_markers } from './OriginMarkerManager'
 import { add_preview_skeleton, remove_preview_skeleton } from './PreviewSkeletonManager.ts'
 import { HandHelper } from './HandHelper.ts'
+import { ProModeManager } from '../../ProModeManager.ts'
 
 // Note: EventTarget is a built-ininterface and do not need to import it
 export class StepLoadSkeleton extends EventTarget {
@@ -69,10 +70,15 @@ export class StepLoadSkeleton extends EventTarget {
     // when we come back to this step, there is a good chance we already selected a skeleton
     // so just use that and load the preview right when we enter this step
     if (!this.has_select_skeleton_ui_option()) {
-      this.refresh_preview_skeleton().catch((err) => {
+      this.refresh_preview_skeleton().then(() => {
+        this.sync_preview_skeleton_visibility()
+      }).catch((err) => {
         console.error('error loading preview skeleton: ', err)
       })
-
+    } else if (!ProModeManager.getInstance().is_pro()) {
+      // Standard Mixamo mode: automatically default to Human so the user only orients
+      // the character and clicks Next without picking a skeleton template.
+      this.select_skeleton_type_in_ui(SkeletonType.Human)
     }
 
     // Initialize hand skeleton hand options visibility
@@ -87,6 +93,63 @@ export class StepLoadSkeleton extends EventTarget {
       this.allow_proceeding_to_next_step(false)
     } else {
       this.allow_proceeding_to_next_step(true)
+    }
+  }
+
+  public sync_preview_skeleton_visibility (): void {
+    const preview_group = this._main_scene.getObjectByName('preview_skeleton_group')
+    if (preview_group !== undefined) {
+      preview_group.visible = ProModeManager.getInstance().is_pro()
+    }
+  }
+
+  public select_skeleton_type_in_ui (target_type: SkeletonType): void {
+    const select = this.ui.dom_skeleton_drop_type
+    if (select === null) return
+
+    if (this.has_select_skeleton_ui_option()) {
+      select.options.remove(0)
+    }
+
+    for (let i = 0; i < select.options.length; i++) {
+      if (select.options[i].value === target_type) {
+        select.selectedIndex = i
+        break
+      }
+    }
+
+    this.toggle_ui_hand_skeleton_options()
+    if (this.ui.dom_scale_skeleton_controls !== null) {
+      this.ui.dom_scale_skeleton_controls.style.display = 'flex'
+    }
+
+    this.refresh_preview_skeleton().then(() => {
+      this.sync_preview_skeleton_visibility()
+      this.allow_proceeding_to_next_step(true)
+    }).catch((err) => {
+      console.error('error loading preview skeleton: ', err)
+    })
+  }
+
+  public set_hand_skeleton_type (hand_type: HandSkeletonType): void {
+    const hand_select = this.ui.dom_hand_skeleton_selection
+    if (hand_select === null) return
+    for (let i = 0; i < hand_select.options.length; i++) {
+      if (hand_select.options[i].value === hand_type) {
+        hand_select.selectedIndex = i
+        break
+      }
+    }
+  }
+
+  public get_hand_skeleton_type (): HandSkeletonType {
+    return this.hand_skeleton_type()
+  }
+
+  public reload_active_skeleton (): void {
+    const rig_file = RigConfig.rig_file_for(this.skeleton_type())
+    if (rig_file !== undefined) {
+      this.load_skeleton_file(rig_file)
     }
   }
 
@@ -148,6 +211,7 @@ export class StepLoadSkeleton extends EventTarget {
         // need to get the file name for the correct skeleton
         // we pass the skeleton scale in the case where we set a skeleton, change scale, then change the skeleton
         this.refresh_preview_skeleton().then(() => {
+          this.sync_preview_skeleton_visibility()
           // enable the ability to progress to next step
           this.allow_proceeding_to_next_step(true)
         }).catch((err) => {

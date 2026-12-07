@@ -34,6 +34,22 @@ export default defineConfig({
           create: resolve(__dirname, 'src/create.html'),
           retarget: resolve(__dirname, 'src/retarget/index.html'),
           composer: resolve(__dirname, 'src/composer/index.html')
+        },
+        output: {
+          manualChunks (id) {
+            if (id.includes('node_modules/three/examples')) {
+              return 'three-extras'
+            }
+            if (id.includes('node_modules/three')) {
+              return 'three-core'
+            }
+            if (id.includes('node_modules/@comfyorg/fbx-exporter-three')) {
+              return 'fbx-exporter'
+            }
+            if (id.includes('node_modules/jszip')) {
+              return 'jszip'
+            }
+          }
         }
       }
     },

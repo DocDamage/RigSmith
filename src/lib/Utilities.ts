@@ -208,6 +208,13 @@ export class Utility {
    */
   static normalized_mouse_position (mouse_event: MouseEvent | PointerEvent): Vector2 {
     const mouse: Vector2 = new Vector2()
+    const canvas = typeof document !== 'undefined' ? document.querySelector('canvas') : null
+    const rect = canvas?.getBoundingClientRect()
+    if (rect !== undefined && rect.width > 0 && rect.height > 0) {
+      mouse.x = ((mouse_event.clientX - rect.left) / rect.width) * 2 - 1
+      mouse.y = -((mouse_event.clientY - rect.top) / rect.height) * 2 + 1
+      return mouse
+    }
     mouse.x = (mouse_event.clientX / window.innerWidth) * 2 - 1
     mouse.y = -(mouse_event.clientY / window.innerHeight) * 2 + 1
     return mouse

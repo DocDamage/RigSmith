@@ -4,7 +4,7 @@
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Retarget - Mesh2Motion</title>
+        <title>Retarget - Mixamo Offline Studio</title>
 
         <!-- Stylesheets-->
         <link href="../styles.css" rel="stylesheet" crossorigin="anonymous" />
@@ -16,25 +16,37 @@
 
         <link rel="stylesheet" href="../dialog.css" crossorigin="anonymous" />
         <link rel="stylesheet" href="../offline.css" crossorigin="anonymous" />
+        <link rel="stylesheet" href="../mixamo-theme.css" crossorigin="anonymous" />
 
     </head>
 
-    <body style="margin: 0">
+    <body class="mx-studio-body mx-retarget-page" style="margin: 0">
 
-        <nav>
-        <div style="display: inline-flex; align-items: center;">
-            <a id="logo-branding" href="https://mesh2motion.org">
-                <img src="../images/mesh2motion.svg" width="130" /></a>
-            <a href="/">Explore</a>
-            <a href="/create.html" >Use Your Model</a>
-            <span class="active-nav-item">Use Your Rigged Model</span>
-            <a href="/composer/index.html">Remix</a>
-        </div>
+        <nav class="mx-navbar">
+            <div class="mx-nav-left">
+                <a id="logo-branding" class="mx-brand" href="/">
+                    <span class="mx-brand-mark">M</span>
+                    <span class="mx-brand-text">MIXAMO</span>
+                </a>
+                <a class="mx-nav-tab" href="/?tab=characters">Characters</a>
+                <a class="mx-nav-tab" href="/?tab=animations">Animations</a>
+                <span class="mx-nav-divider" aria-hidden="true"></span>
+                <a class="mx-nav-tab" href="/create.html">Auto-Rigger</a>
+                <span class="mx-nav-tab active-nav-item">Retarget</span>
+                <a class="mx-nav-tab" href="/composer/index.html">Remix</a>
+            </div>
 
-        <div style="display: inline-flex; align-items: center;">
-            <div id="top-nav-links-mount"></div>
-        </div>
-    </nav>
+            <div class="mx-nav-right">
+                <div id="top-nav-links-mount"></div>
+            </div>
+        </nav>
+
+        <main class="mx-workspace">
+        <section id="viewport-stage" aria-label="3D Retarget Viewport">
+            <div id="header-ui-mount"></div>
+            <div id="animation-player-mount"></div>
+            <div id="view-control-hitbox"></div>
+        </section>
 
         <!-- Tool Options Panel -->
         <div id="tool-panel">
@@ -193,6 +205,7 @@
             </span>
 
         </div>
+        </main>
 
         <!-- floating props toggle and panel docked to the left of the tool panel -->
         <div id="props-dock" style="display: none">
@@ -209,15 +222,6 @@
                 </button>
             </div>
         </div>
-
-        <div id="animation-player-mount"></div>
-
-
-    <div id="header-ui-mount"></div>
-
-
-        <!-- 3d view controls shown on bottom right. This helps with click events -->
-        <div id="view-control-hitbox"></div>
 
         <script type="module" src="./retarget.ts"></script>
     </body>

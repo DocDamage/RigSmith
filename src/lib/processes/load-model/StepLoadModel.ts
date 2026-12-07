@@ -68,6 +68,11 @@ export class StepLoadModel extends EventTarget {
     return this.final_retargetable_model_data
   }
 
+  public get_source_display_name (): string {
+    const clean = this.source_file_name.split('/').pop()?.replace(/\.[^.]+$/, '') ?? ''
+    return clean !== '' ? clean : 'Custom Character'
+  }
+
   private calculate_geometry_and_materials (scene_to_analyze: Scene): void {
     // clear geometry and material list in case we run this again
     // this empties the array in place, and doesn't need to create a new array
@@ -190,7 +195,7 @@ export class StepLoadModel extends EventTarget {
     window.addEventListener('drop', (event: DragEvent) => { event.preventDefault() })
   }
 
-  private load_uploaded_file (file: File): void {
+  public load_uploaded_file (file: File): void {
     const file_extension: string = Utility.get_file_extension(file.name).toLowerCase()
     if (!['glb', 'fbx', 'zip'].includes(file_extension)) {
       new ModalDialog('Unsupported file type', 'Please use a GLB, FBX, or ZIP (GLTF+BIN) file.').show()

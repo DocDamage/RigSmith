@@ -76,7 +76,10 @@ export class StepExportRetargetedAnimations extends EventTarget {
     // The base animation data can contain tracks for joints the target skeleton does not
     // have, and keyframe times can contain float32 duplicates that glTF validators reject.
     // This runs after bone renaming so the track names match the final bone names.
-    ExportAnimationCleanupService.clean_clips_for_export(animations_to_export, objects_to_export)
+    ExportAnimationCleanupService.clean_clips_for_export(animations_to_export, objects_to_export, {
+      fps: download_settings.export_fps(),
+      keyframe_reduction: download_settings.keyframe_reduction()
+    })
 
     const original_parents = new Map<Object3D, Object3D | null>()
 

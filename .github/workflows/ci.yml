@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npx vitest run
+
+      - name: Lint Mixamo & Extractor modules
+        run: >
+          npx eslint
+          src/lib/ProModeManager.ts
+          src/lib/ProModeManager.test.ts
+          src/lib/RiggedCharacterStore.ts
+          src/lib/MixamoShell.ts
+          src/lib/processes/animations-listing/SavedNativeAnimationsStore.ts
+          src/lib/processes/animations-listing/UniversalClipRetargeter.ts
+          src/lib/processes/animations-listing/UniversalClipRetargeter.test.ts
+          src/lib/processes/animations-listing/AnimationExtractionService.ts
+          src/lib/processes/animations-listing/AnimationExtractorModal.ts
+          src/lib/processes/animations-listing/AnimationUtility.test.ts
+          src/lib/processes/edit-skeleton/MixamoMarkerRigSolver.ts
+          src/lib/processes/edit-skeleton/MixamoMarkerRigSolver.test.ts
+          src/lib/processes/edit-skeleton/MixamoMarkerOverlay.ts
+          src/lib/processes/export-to-file/ExportAnimationCleanupService.ts
+          src/lib/processes/export-to-file/ExportAnimationCleanupService.test.ts
+          src/lib/processes/export-to-file/DownloadSettings.ts
+          src/lib/processes/export-to-file/DownloadSettings.test.ts
+          src/lib/processes/export-to-file/StepExportToFile.ts
+
+      - name: Build production bundle
+        run: npm run build

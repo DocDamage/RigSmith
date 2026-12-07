@@ -1,10 +1,12 @@
 import { type AnimationClip } from 'three'
 
-export type AnimationSourceType = 'default-library' | 'custom-import'
+export type AnimationSourceType = 'default-library' | 'custom-import' | 'saved-native'
 
 export interface AnimationClipMetadata {
   source_type: AnimationSourceType
   tags: string[]
+  saved_id?: string
+  preview_frames?: string[]
 }
 
 export interface TransformedAnimationClipPair {

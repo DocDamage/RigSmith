@@ -7,6 +7,9 @@ import { ModelCleanupUtility } from './processes/load-model/ModelCleanupUtility'
 import { ModelAnalysisReport } from './processes/load-model/ModelAnalysisReport'
 import { DownloadSuccessDialog } from './components/download-success/DownloadSuccessDialog'
 import { ModalDialog } from './ModalDialog.ts'
+import { ProModeManager } from './ProModeManager.ts'
+import { open_mixamo_download_modal } from './MixamoShell.ts'
+import { type HandSkeletonType } from './enums/SkeletonType.ts'
 import { type Bone, type Material, type MeshBasicMaterial, type MeshPhongMaterial, type MeshStandardMaterial } from 'three'
 
 export class EventListeners {
@@ -255,7 +258,7 @@ export class EventListeners {
       }
 
       // edit skeleton step logic that deals with hovering over bones
-      if (this.bootstrap.process_step === ProcessStep.EditSkeleton) {
+      if (this.bootstrap.process_step === ProcessStep.EditSkeleton && !this.bootstrap.is_mixamo_marker_mode_active()) {
         const hovered_bone = this.bootstrap.edit_skeleton_step.calculate_bone_hover_effect(event, this.bootstrap.camera, this.bootstrap.transform_controls_hover_distance)
 
         // show the overlay and use a hand cursor when hovering over a joint
@@ -292,6 +295,10 @@ export class EventListeners {
     })
 
     this.bootstrap.renderer.domElement.addEventListener('pointerdown', (event: PointerEvent) => {
+      if (this.bootstrap.is_mixamo_marker_mode_active()) {
+        return
+      }
+
       const use_mesh_drag_mode =
         this.bootstrap.process_step === ProcessStep.EditSkeleton &&
         this.bootstrap.edit_skeleton_step.is_mesh_drag_placement_enabled()
@@ -411,13 +418,59 @@ export class EventListeners {
     })
 
     this.bootstrap.ui.dom_bind_pose_button?.addEventListener('click', () => {
+      if (this.bootstrap.is_mixamo_marker_mode_active() && this.bootstrap.mixamo_marker_overlay !== null) {
+        this.bootstrap.mixamo_marker_overlay.apply_to_skeleton(this.bootstrap.edit_skeleton_step.skeleton())
+      }
+
       this.bootstrap.setup_weight_skinning_config()
 
       // the weight painting step is optional, so skip it unless the user
-      // enabled it while positioning the bones
-      const weight_paint_step_enabled = this.bootstrap.ui.dom_enable_weight_paint_step?.checked ?? false
+      // enabled it while positioning the bones (Pro mode)
+      const weight_paint_step_enabled = ProModeManager.getInstance().is_pro() &&
+        (this.bootstrap.ui.dom_enable_weight_paint_step?.checked ?? false)
       this.bootstrap.process_step_changed(
         weight_paint_step_enabled ? ProcessStep.WeightPainting : ProcessStep.BindPose)
+    })
+
+    // Mixamo Auto-Rigger Marker Controls (Standard mode)
+    document.querySelector<HTMLInputElement>('#mx-marker-symmetry')?.addEventListener('change', (event) => {
+      const checked = (event.target as HTMLInputElement).checked
+      this.bootstrap.mixamo_marker_overlay?.set_symmetry_enabled(checked)
+    })
+
+    document.querySelector<HTMLSelectElement>('#mx-marker-lod')?.addEventListener('change', (event) => {
+      const lod = (event.target as HTMLSelectElement).value as HandSkeletonType
+      this.bootstrap.reload_human_lod_in_marker_mode(lod)
+    })
+
+    document.querySelector<HTMLButtonElement>('#mx-marker-reset')?.addEventListener('click', () => {
+      this.bootstrap.mixamo_marker_overlay?.reset_markers(this.bootstrap.edit_skeleton_step.skeleton())
+    })
+
+    document.querySelector<HTMLButtonElement>('#mx-marker-next')?.addEventListener('click', () => {
+      this.bootstrap.ui.dom_bind_pose_button?.click()
+    })
+
+    document.querySelector<HTMLButtonElement>('#mx-marker-back')?.addEventListener('click', () => {
+      this.bootstrap.ui.dom_back_to_load_skeleton_button?.click()
+    })
+
+    document.querySelectorAll<HTMLButtonElement>('.mx-finish-to-studio-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        btn.disabled = true
+        const original_text = btn.textContent
+        btn.textContent = 'Preparing Character…'
+        void this.bootstrap.finish_autorig_to_studio().catch((error: unknown) => {
+          btn.disabled = false
+          btn.textContent = original_text
+          const msg = error instanceof Error ? error.message : 'Could not finish character setup.'
+          new ModalDialog('Auto-Rig Error', msg).show()
+        })
+      })
+    })
+
+    document.querySelector<HTMLButtonElement>('#mx-review-back-btn')?.addEventListener('click', () => {
+      this.bootstrap.ui.dom_back_to_edit_skeleton_button?.click()
     })
 
     this.bootstrap.ui.dom_back_to_edit_skeleton_from_weight_paint_button?.addEventListener('click', () => {
@@ -485,23 +538,38 @@ export class EventListeners {
     })
 
     this.bootstrap.ui.dom_export_button?.addEventListener('click', () => {
-      // selected animations that were never played still need to be downloaded first
-      void this.bootstrap.animations_listing_step.get_animation_clips_to_export()
-        .then(async (export_selections) => {
-          this.bootstrap.file_export_step.set_animation_clips_to_export(export_selections)
-          await this.bootstrap.file_export_step.export(
-            this.bootstrap.animations_listing_step.active_skinned_meshes(),
-            'exported-model',
-            this.bootstrap.download_settings
-          )
-        })
-        .then(() => {
-          new DownloadSuccessDialog().show()
-        })
-        .catch((error: unknown) => {
-          const error_message = error instanceof Error ? error.message : 'Failed to export file.'
-          new ModalDialog('Export failed', error_message).show()
-        })
+      const execute_export = (): void => {
+        const active_anim = this.bootstrap.animations_listing_step.get_active_animation_name()
+        const export_filename = active_anim !== null && active_anim.trim() !== ''
+          ? active_anim.replace(/\s+/g, '_')
+          : 'exported-model'
+
+        // selected animations that were never played still need to be downloaded first
+        void this.bootstrap.animations_listing_step.get_animation_clips_to_export()
+          .then(async (export_selections) => {
+            this.bootstrap.file_export_step.set_animation_clips_to_export(export_selections)
+            await this.bootstrap.file_export_step.export(
+              this.bootstrap.animations_listing_step.active_skinned_meshes(),
+              export_filename,
+              this.bootstrap.download_settings
+            )
+          })
+          .then(() => {
+            new DownloadSuccessDialog().show()
+          })
+          .catch((error: unknown) => {
+            const error_message = error instanceof Error ? error.message : 'Failed to export file.'
+            new ModalDialog('Export failed', error_message).show()
+          })
+      }
+
+      if (!ProModeManager.getInstance().is_pro()) {
+        const active_name = this.bootstrap.animations_listing_step.get_active_animation_name() ?? 'Selected Animation'
+        open_mixamo_download_modal(this.bootstrap.download_settings, active_name.replace(/_/g, ' '), execute_export)
+        return
+      }
+
+      execute_export()
     })
 
     // going back from the animation listing returns to weight painting when

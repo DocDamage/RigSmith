@@ -177,15 +177,28 @@ export class Generators {
   }
 
   static create_window_resize_listener (renderer: WebGLRenderer, camera: PerspectiveCamera): void {
-    // there was a bit of horizontal and vertical scrollbars
-    // I tried doing overflow: none, but that wasn't working for some reason
     const contraction_size = 2
+    const viewport_stage = document.getElementById('viewport-stage')
 
-    window.addEventListener('resize', () => {
-      renderer.setSize(window.innerWidth-contraction_size, window.innerHeight-contraction_size)
+    const sync_size = (): void => {
+      if (viewport_stage !== null && viewport_stage.clientWidth > 0 && viewport_stage.clientHeight > 0) {
+        const w = viewport_stage.clientWidth
+        const h = viewport_stage.clientHeight
+        renderer.setSize(w, h)
+        camera.aspect = w / h
+        camera.updateProjectionMatrix()
+        return
+      }
+
+      renderer.setSize(window.innerWidth - contraction_size, window.innerHeight - contraction_size)
       camera.aspect = window.innerWidth / window.innerHeight
       camera.updateProjectionMatrix() // update camera
-    })
+    }
+
+    window.addEventListener('resize', sync_size)
+    if (viewport_stage !== null && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(sync_size).observe(viewport_stage)
+    }
   }
 
   static create_bone_plane_mesh (bone_start: Bone, bone_end: Bone, rays_to_cast: number): Mesh {

@@ -26,6 +26,8 @@ export class AnimationSearch extends EventTarget {
 
   // rows are built once per animation list and hidden when filtered out
   private readonly row_elements = new Map<string, HTMLElement>()
+  private readonly preview_frames_by_id = new Map<string, string[]>()
+  private active_hover_timer: ReturnType<typeof setInterval> | null = null
   private no_animations_message: HTMLElement | null = null
   private request_animation_tile: HTMLElement | null = null
   private readonly preview_videos: AnimationPreviewVideos = new AnimationPreviewVideos()
@@ -66,6 +68,16 @@ export class AnimationSearch extends EventTarget {
       if (a.name > b.name) { return 1 }
       return 0
     })
+    this.update_available_tags()
+    this.rebuild_animation_rows()
+  }
+
+  public remove_animation (animation_id: string): void {
+    const before = this.all_animations.length
+    this.all_animations = this.all_animations.filter(anim => anim.id !== animation_id)
+    if (this.all_animations.length === before) {
+      return
+    }
     this.update_available_tags()
     this.rebuild_animation_rows()
   }
@@ -253,9 +265,24 @@ export class AnimationSearch extends EventTarget {
       this.dispatchEvent(this.custom_event)
     })
 
-    // Add event listener for tri-state mirror toggle button clicks.
+    // Add event listener for tri-state mirror toggle button & saved-native delete button clicks.
     this.animation_list_container.addEventListener('click', (event) => {
       const target = event.target as HTMLElement
+
+      const delete_button = target.closest('button[data-action="delete-saved-animation"]') as HTMLButtonElement | null
+      if (delete_button !== null) {
+        event.preventDefault()
+        event.stopPropagation()
+        const animation_id = delete_button.getAttribute('data-animation-id')
+        const animation_name = delete_button.getAttribute('data-animation-name') ?? 'this animation'
+        if (animation_id !== null) {
+          this.dispatchEvent(new CustomEvent('delete-saved-animation', {
+            detail: { animationId: animation_id, animationName: animation_name }
+          }))
+        }
+        return
+      }
+
       const toggle_button = target.closest('button[data-action="cycle-mirror-mode"]') as HTMLButtonElement | null
       if (toggle_button === null) {
         return
@@ -283,6 +310,41 @@ export class AnimationSearch extends EventTarget {
       })
       this.dispatchEvent(this.custom_event)
     })
+
+    // Animate saved-native multi-frame preview thumbnails on hover
+    this.animation_list_container.addEventListener('pointerenter', (event) => {
+      const card = (event.target as HTMLElement | null)?.closest<HTMLElement>('.anim-custom-item')
+      if (card === null || card === undefined) return
+      const id = card.getAttribute('data-animation-id')
+      if (id === null) return
+      const frames = this.preview_frames_by_id.get(id)
+      const img = card.querySelector<HTMLImageElement>('.anim-saved-preview-img')
+      if (frames === undefined || frames.length <= 1 || img === null) return
+
+      if (this.active_hover_timer !== null) {
+        clearInterval(this.active_hover_timer)
+      }
+      let idx = 0
+      this.active_hover_timer = setInterval(() => {
+        idx = (idx + 1) % frames.length
+        img.src = frames[idx]
+      }, 180)
+    }, true)
+
+    this.animation_list_container.addEventListener('pointerleave', (event) => {
+      const card = (event.target as HTMLElement | null)?.closest<HTMLElement>('.anim-custom-item')
+      if (card === null || card === undefined) return
+      if (this.active_hover_timer !== null) {
+        clearInterval(this.active_hover_timer)
+        this.active_hover_timer = null
+      }
+      const id = card.getAttribute('data-animation-id')
+      const frames = id !== null ? this.preview_frames_by_id.get(id) : undefined
+      const img = card.querySelector<HTMLImageElement>('.anim-saved-preview-img')
+      if (frames !== undefined && frames.length > 0 && img !== null) {
+        img.src = frames[0]
+      }
+    }, true)
   }
 
   private get_next_mirror_export_mode (current_mode: AnimationMirrorExportMode): AnimationMirrorExportMode {
@@ -413,6 +475,11 @@ export class AnimationSearch extends EventTarget {
 
     this.preview_videos.disconnect()
     this.row_elements.clear()
+    this.preview_frames_by_id.clear()
+    if (this.active_hover_timer !== null) {
+      clearInterval(this.active_hover_timer)
+      this.active_hover_timer = null
+    }
 
     const theme_name: string = this.theme_manager.get_current_theme()
 
@@ -421,16 +488,31 @@ export class AnimationSearch extends EventTarget {
       const was_checked: boolean = animation_clip.isChecked ?? false
       const checked_attribute = was_checked ? 'checked' : ''
 
-      const is_custom_animation = animation_clip.metadata?.source_type === 'custom-import'
+      const source_type = animation_clip.metadata?.source_type
+      const is_saved_native = source_type === 'saved-native'
+      const is_custom_animation = source_type === 'custom-import' || is_saved_native
+      const preview_frames = animation_clip.metadata?.preview_frames
+      if (preview_frames !== undefined && preview_frames.length > 0) {
+        this.preview_frames_by_id.set(animation_clip.id, preview_frames)
+      }
 
-      // each skeleton type has its own folder of preview videos. custom imports have none
+      // each skeleton type has its own folder of preview videos. custom/saved imports have none
       const preview_src: string | null = is_custom_animation
         ? null
         : AnimationPreviewVideos.preview_src(this.skeleton_type, theme_name, animation_clip.name)
       const preview_data_src_attribute = preview_src === null ? '' : ` data-src="${preview_src}"`
+      const saved_thumb_img = (preview_frames !== undefined && preview_frames.length > 0)
+        ? `<img class="anim-saved-preview-img" src="${preview_frames[0]}" alt="" />`
+        : ''
 
-      const custom_animation_badge_html = is_custom_animation
-        ? '<span class="anim-custom-badge" title="Custom animation" aria-label="Custom animation">C</span>'
+      const custom_animation_badge_html = is_saved_native
+        ? '<span class="anim-custom-badge anim-native-badge" title="Saved native animation" aria-label="Saved native animation">NATIVE</span>'
+        : is_custom_animation
+          ? '<span class="anim-custom-badge" title="Custom animation" aria-label="Custom animation">C</span>'
+          : ''
+
+      const delete_saved_button_html = is_saved_native
+        ? `<button type="button" class="anim-delete-saved-btn" data-action="delete-saved-animation" data-animation-id="${animation_clip.id}" data-animation-name="${this.animation_name_clean(animation_clip.name)}" title="Remove saved native animation" aria-label="Remove ${this.animation_name_clean(animation_clip.name)}">&times;</button>`
         : ''
 
       const mirror_export_mode = animation_clip.mirror_export_mode ?? 'none'
@@ -439,8 +521,9 @@ export class AnimationSearch extends EventTarget {
         <div class="${is_custom_animation ? 'anim-custom-item' : 'anim-item'}" data-animation-id="${animation_clip.id}" data-selected="${was_checked ? 'true' : 'false'}" data-mirror-mode="${mirror_export_mode}">
           <button class="secondary-button play anim-play-button" data-action="play-animation" data-animation-id="${animation_clip.id}" aria-label="Play ${this.animation_name_clean(animation_clip.name)}">
             ${custom_animation_badge_html}
-            <div class="anim-preview-placeholder"${preview_data_src_attribute}></div>
+            <div class="anim-preview-placeholder"${preview_data_src_attribute}>${saved_thumb_img}</div>
           </button>
+          ${delete_saved_button_html}
 
           <label class="styled-checkbox anim-row-checkbox">
             <input type="checkbox" name="${animation_clip.name}" value="${animation_clip.id}" ${checked_attribute}>

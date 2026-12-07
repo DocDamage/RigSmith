@@ -56,14 +56,17 @@ export class ComposerLibraryList {
 
     this.list_container.innerHTML = this.entries.map((entry) => {
       const name: string = ComposerLibraryList.display_name(entry.name)
-      // custom imports have no preview video
-      const is_custom_import: boolean = entry.metadata.source_type === 'custom-import'
+      // custom imports and saved-native clips have no preview video
+      const is_custom_import: boolean = entry.metadata.source_type === 'custom-import' || entry.metadata.source_type === 'saved-native'
       const preview_src: string | null = is_custom_import
         ? null
         : AnimationPreviewVideos.preview_src(this.skeleton_type, theme_name, entry.name)
       const data_src_attribute: string = preview_src === null ? '' : ` data-src="${preview_src}"`
+      const preview_frames = entry.metadata.preview_frames
       const preview_html: string = is_custom_import
-        ? '<div class="anim-preview-placeholder composer-custom-preview"><span class="composer-imported-chip">Imported</span></div>'
+        ? (preview_frames !== undefined && preview_frames.length > 0
+            ? `<div class="anim-preview-placeholder composer-custom-preview"><img class="anim-saved-preview-img" src="${preview_frames[0]}" alt="" /><span class="composer-imported-chip">Saved</span></div>`
+            : '<div class="anim-preview-placeholder composer-custom-preview"><span class="composer-imported-chip">Imported</span></div>')
         : `<div class="anim-preview-placeholder"${data_src_attribute}></div>`
 
       return `

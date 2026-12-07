@@ -6,6 +6,7 @@ export class AnimationPlayer {
   private current_animation_clip: AnimationClip | null = null
   private current_animation_actions: AnimationAction[] = []
   private is_playing: boolean = false
+  private playback_speed: number = 1.0
   /// When the user grabs the scrubber, the animation is paused.
   /// If it was playing before the scrubber was grabbed, it will
   /// resume playing after the user lets go.
@@ -57,9 +58,26 @@ export class AnimationPlayer {
     return input.replace(/_/g, ' ')
   }
 
+  public set_playback_speed (speed: number): void {
+    if (!Number.isFinite(speed) || speed <= 0) {
+      return
+    }
+    this.playback_speed = speed
+    this.current_animation_actions.forEach((action) => {
+      action.timeScale = speed
+    })
+  }
+
+  public get_playback_speed (): number {
+    return this.playback_speed
+  }
+
   public set_animation (animation_clip: AnimationClip, animation_actions: AnimationAction[]): void {
     this.current_animation_clip = animation_clip
     this.current_animation_actions = animation_actions
+    this.current_animation_actions.forEach((action) => {
+      action.timeScale = this.playback_speed
+    })
 
     // Calculate total frames (assuming 30 FPS)
     const fps = 30

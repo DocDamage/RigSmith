@@ -3,7 +3,9 @@ import {
   BoneNamingStructure,
   ExportContents,
   ExportFormat,
-  FbxExportPreset
+  ExportFps,
+  FbxExportPreset,
+  KeyframeReduction
 } from './processes/export-to-file/DownloadSettings.ts'
 
 interface RangeSettingConfig {
@@ -78,11 +80,18 @@ export class DOMUtilities {
     // Keep mount behavior consistent with original inline nav structure.
     mount.style.display = 'inline-flex'
     mount.style.alignItems = 'center'
+    mount.style.gap = '0.25rem'
 
     mount.innerHTML = `
-      <a href="${nav_links.support_href}" id="nav-support-mesh2motion" target="_blank">💗</a>
-      <a href="${nav_links.github_href}" id="nav-github" target="_blank">
-        <img src="${nav_links.github_icon_src}" width="24" height="24" alt="GitHub" />
+      <label id="mx-global-pro-pill" class="mx-pro-nav-pill" title="Toggle Pro Mode (reveals advanced Mesh2Motion tools & controls at every step)">
+        <input type="checkbox" id="mx-global-pro-toggle" aria-label="Pro Mode" />
+        <span class="mx-pro-nav-track" aria-hidden="true"><span class="mx-pro-nav-thumb"></span></span>
+        <span class="mx-pro-nav-label">PRO</span>
+      </label>
+      <span class="mx-offline-badge" title="Running locally offline">OFFLINE</span>
+      <a href="${nav_links.support_href}" id="nav-support-mesh2motion" target="_blank" title="Support Mesh2Motion">💗</a>
+      <a href="${nav_links.github_href}" id="nav-github" target="_blank" title="Source Repository">
+        <img src="${nav_links.github_icon_src}" width="20" height="20" alt="GitHub" />
       </a>
       <span id="settings-dropdown-mount"></span>
     `
@@ -160,27 +169,27 @@ export class DOMUtilities {
   static populate_arm_extension_controls (mount: HTMLElement): void {
     mount.innerHTML = `
       <div id="arm-extension-options">
-        <div style="display: flex; flex-direction: row; align-items: center; gap: 1rem; justify-content: center;">
-          <label style="display: inline-flex">Expand / Contract Arms</label>
-
-          <img src="/images/icons/help.svg" alt="Help" width="20" height="20"
-            data-tippy-content="Fine-tune arm spread across all animations for heavier or skinnier characters." />
-
-          <button class="secondary-button" id="reset-arm-extension-button"
-            aria-label="Reset arm extension" data-tippy-content="Reset">
-            <img src="/images/icons/reset.svg" alt="Reset Arm Extension" width="20" height="20" />
-          </button>
+        <div class="mx-param-header">
+          <label for="extend-arm-range-input">Character Arm-Space</label>
+          <div class="mx-param-actions">
+            <img src="/images/icons/help.svg" alt="Help" width="16" height="16"
+              data-tippy-content="Fine-tune arm spread across all animations for heavier or skinnier characters." />
+            <button class="secondary-button mx-icon-reset-btn" id="reset-arm-extension-button"
+              aria-label="Reset arm extension" data-tippy-content="Reset">
+              <img src="/images/icons/reset.svg" alt="Reset Arm Extension" width="15" height="15" />
+            </button>
+          </div>
         </div>
 
-        <div style="display: flex; flex-direction: row; gap: 1rem; justify-content: flex-start; align-items: center;">
-          <input type="number" id="extend-arm-numeric-input" name="arm-extend-input"
-            value="0" step="1" />
-          <span class="suffix-unit">%</span>
+        <div class="mx-param-slider-row">
           <input id="extend-arm-range-input" style="flex-grow: 1" type="range"
             min="-120" max="20" value="0" />
+          <div class="mx-param-num-wrap">
+            <input type="number" id="extend-arm-numeric-input" name="arm-extend-input"
+              value="0" step="1" />
+            <span class="suffix-unit">%</span>
+          </div>
         </div>
-
-        <hr />
       </div>
     `
   }
@@ -194,10 +203,10 @@ export class DOMUtilities {
 
     mount.innerHTML = `
       <div class="download-combo">
-        <button id="${control_config.export_button_id}" data-tippy-content="${control_config.tooltip}">
+        <button id="${control_config.export_button_id}" class="mx-download-cta" data-tippy-content="${control_config.tooltip}">
           <span class="button-icon-group">
             <img src="${control_config.download_icon_src}" alt="Download" width="16" height="16" />
-            <span>Download <span id="animation-selection-count">0</span></span>
+            <span>DOWNLOAD <span id="animation-selection-count">0</span></span>
           </span>
         </button>
 
@@ -229,31 +238,45 @@ export class DOMUtilities {
         <div id="download-settings" class="download-settings-panel" role="dialog" aria-label="Download settings" hidden>
           <span class="download-settings-header">Download Options</span>
 
-          <div id="download-bone-naming-section" class="options-container">
-            <span class="download-settings-label">Bone Naming Pattern</span>
-            <fieldset id="download-bone-naming-group" class="toggle" aria-label="Bone naming structure">
-              ${DOMUtilities.get_bone_naming_options_markup()}
-            </fieldset>
-          </div>
-
           <div class="options-container">
-            <span class="download-settings-label">File Format</span>
+            <span class="download-settings-label">Format</span>
             <fieldset id="download-export-format-group" class="toggle" aria-label="Export format">
               ${DOMUtilities.get_export_format_options_markup()}
             </fieldset>
           </div>
 
-          <div id="download-fbx-preset-section" class="options-container" hidden>
+          <div class="options-container">
+            <span class="download-settings-label">Skin</span>
+            <fieldset id="download-export-contents-group" class="toggle" aria-label="Export contents">
+              ${DOMUtilities.get_export_contents_options_markup()}
+            </fieldset>
+          </div>
+
+          <div class="options-container">
+            <span class="download-settings-label">Frames Per Second</span>
+            <fieldset id="download-fps-group" class="toggle" aria-label="Frames per second">
+              ${DOMUtilities.get_fps_options_markup()}
+            </fieldset>
+          </div>
+
+          <div class="options-container">
+            <span class="download-settings-label">Keyframe Reduction</span>
+            <fieldset id="download-keyframe-reduction-group" class="toggle" aria-label="Keyframe reduction">
+              ${DOMUtilities.get_keyframe_reduction_options_markup()}
+            </fieldset>
+          </div>
+
+          <div id="download-fbx-preset-section" class="options-container mx-pro-only" hidden>
             <span class="download-settings-label">FBX Preset</span>
             <fieldset id="download-fbx-preset-group" class="toggle" aria-label="FBX export preset">
               ${DOMUtilities.get_fbx_preset_options_markup()}
             </fieldset>
           </div>
 
-          <div class="options-container">
-            <span class="download-settings-label">Contents</span>
-            <fieldset id="download-export-contents-group" class="toggle" aria-label="Export contents">
-              ${DOMUtilities.get_export_contents_options_markup()}
+          <div id="download-bone-naming-section" class="options-container mx-pro-only">
+            <span class="download-settings-label">Bone Naming Pattern</span>
+            <fieldset id="download-bone-naming-group" class="toggle" aria-label="Bone naming structure">
+              ${DOMUtilities.get_bone_naming_options_markup()}
             </fieldset>
           </div>
         </div>
@@ -338,6 +361,29 @@ export class DOMUtilities {
     }).join('')
   }
 
+  private static get_fps_options_markup (): string {
+    return Object.values(ExportFps).map((fps) => {
+      const option_id = `export-fps-${fps}`
+      const is_checked = fps === ExportFps.Fps30 ? ' checked' : ''
+      return `
+              <input type="radio" id="${option_id}" name="export-fps" value="${fps}"${is_checked}>
+              <label for="${option_id}">${fps}</label>
+      `
+    }).join('')
+  }
+
+  private static get_keyframe_reduction_options_markup (): string {
+    return Object.values(KeyframeReduction).map((mode) => {
+      const option_id = `keyframe-reduction-${mode}`
+      const label = DOMUtilities.get_download_option_label(mode)
+      const is_checked = mode === KeyframeReduction.None ? ' checked' : ''
+      return `
+              <input type="radio" id="${option_id}" name="keyframe-reduction" value="${mode}"${is_checked}>
+              <label for="${option_id}">${label}</label>
+      `
+    }).join('')
+  }
+
   private static get_export_contents_options_markup (): string {
     const default_export_contents = DOMUtilities.get_default_export_contents()
 
@@ -381,10 +427,13 @@ export class DOMUtilities {
   private static get_download_option_label (value: string): string {
     const custom_labels: Partial<Record<string, string>> = {
       threejs: 'Three.js',
-      fbx: 'FBX 7.4',
+      fbx: 'FBX Binary',
       glb: 'GLB',
-      full: 'Default',
-      skeleton: 'Skeleton + Animations'
+      full: 'With Skin',
+      skeleton: 'Without Skin',
+      none: 'None',
+      uniform: 'Uniform',
+      keyframes: 'Keyframes'
     }
 
     const custom_label = custom_labels[value]

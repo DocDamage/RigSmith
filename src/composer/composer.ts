@@ -119,6 +119,7 @@ class ComposerModule {
     // lists every animation right away. each one downloads the first time it goes into a slot
     this.animation_loader.set_static_root_path(ComposerConfig.static_root_path)
     this.animation_library.reset(ComposerConfig.skeleton_type, 1.0)
+    await this.animation_library.load_saved_native_animations()
     this.library_list?.set_animations(this.animation_library.all())
 
     const default_entry: AnimationEntry | undefined = this.find_default_animation()

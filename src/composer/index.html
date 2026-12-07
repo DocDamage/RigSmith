@@ -4,7 +4,7 @@
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Remix - Mesh2Motion</title>
+        <title>Remix - Mixamo Offline Studio</title>
         <link rel="icon" type="image/png" href="../images/favicon.png"/>
 
         <!-- Stylesheets-->
@@ -13,28 +13,39 @@
         <link rel="stylesheet" href="../animation-player.css" crossorigin="anonymous" />
         <link rel="stylesheet" href="../settings-dropdown.css" crossorigin="anonymous" />
         <link rel="stylesheet" href="../dialog.css" crossorigin="anonymous" />
-        <link rel="stylesheet" href="../offline.css" crossorigin="anonymous" />        <link rel="stylesheet" href="./composer.css" crossorigin="anonymous" />
+        <link rel="stylesheet" href="../offline.css" crossorigin="anonymous" />
+        <link rel="stylesheet" href="./composer.css" crossorigin="anonymous" />
+        <link rel="stylesheet" href="../mixamo-theme.css" crossorigin="anonymous" />
     </head>
 
-    <body style="margin: 0">
+    <body class="mx-studio-body mx-composer-page" style="margin: 0">
 
-        <nav>
-            <div style="display: inline-flex; align-items: center;">
-                <a id="logo-branding" href="https://mesh2motion.org">
-                    <img src="../images/mesh2motion.svg" width="130" alt="Mesh2Motion logo" />
+        <nav class="mx-navbar">
+            <div class="mx-nav-left">
+                <a id="logo-branding" class="mx-brand" href="/">
+                    <span class="mx-brand-mark">M</span>
+                    <span class="mx-brand-text">MIXAMO</span>
                 </a>
-                <a href="/">Explore</a>
-                <a href="/create.html">Use Your Model</a>
-                <a href="/retarget/index.html">Use Your Rigged Model</a>
-                <span class="active-nav-item">Remix</span>
+                <a class="mx-nav-tab" href="/?tab=characters">Characters</a>
+                <a class="mx-nav-tab" href="/?tab=animations">Animations</a>
+                <span class="mx-nav-divider" aria-hidden="true"></span>
+                <a class="mx-nav-tab" href="/create.html">Auto-Rigger</a>
+                <a class="mx-nav-tab" href="/retarget/index.html">Retarget</a>
+                <span class="mx-nav-tab active-nav-item">Remix</span>
             </div>
 
-            <div style="display: inline-flex; align-items: center;">
+            <div class="mx-nav-right">
                 <div id="top-nav-links-mount"></div>
             </div>
         </nav>
 
-        <div id="header-ui-mount"></div>
+        <main class="mx-workspace">
+        <section id="viewport-stage" aria-label="3D Remix Viewport">
+            <div id="header-ui-mount"></div>
+            <div id="animation-player-mount"></div>
+            <div id="view-control-hitbox"></div>
+            <span id="build-version"></span>
+        </section>
 
         <!-- Tool Options Panel -->
         <div id="tool-panel">
@@ -95,14 +106,7 @@
                 </div>
             </div>
         </div>
-
-        <div id="animation-player-mount"></div>
-
-        <!-- 3d view controls shown on bottom right. This helps with click events -->
-        <div id="view-control-hitbox"></div>
-
-        <!-- build version information-->
-        <span id="build-version"></span>
+        </main>
 
         <script type="module" src="./composer.ts"></script>
     </body>

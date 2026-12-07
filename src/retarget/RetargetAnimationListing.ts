@@ -247,6 +247,17 @@ export class RetargetAnimationListing extends EventTarget {
     // since we created a new one above, we need to recalculate this method
     this.update_export_button_enabled_state()
 
+    // Merge user-saved native animations for the active skeleton type
+    void this.animation_library.load_saved_native_animations().then((saved_entries) => {
+      if (saved_entries.length > 0 && this.animation_search !== null) {
+        this.animation_search.add_animations(saved_entries)
+        const count_el = document.getElementById('animation-listing-count')
+        if (count_el !== null) {
+          count_el.textContent = this.animation_library.all().length.toString() + ' animations'
+        }
+      }
+    })
+
     console.log(`Listed ${this.animation_library.all().length} animations for retargeting`)
   }
 

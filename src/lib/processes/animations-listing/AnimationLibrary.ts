@@ -2,6 +2,7 @@ import { type SkeletonType } from '../../enums/SkeletonType.ts'
 import { RigConfig } from '../../RigConfig.ts'
 import { type AnimationLoader } from './AnimationLoader.ts'
 import { AnimationUtility } from './AnimationUtility.ts'
+import { SavedNativeAnimationsStore } from './SavedNativeAnimationsStore.ts'
 import { type AnimationEntry } from './interfaces/AnimationEntry.ts'
 import { type TransformedAnimationClipPair } from './interfaces/TransformedAnimationClipPair.ts'
 import { type AnimationLibraryLoadProgress } from './interfaces/AnimationLibraryLoadProgress'
@@ -19,6 +20,7 @@ export class AnimationLibrary extends EventTarget {
 
   private entries: AnimationEntry[] = []
   private readonly loads_in_flight = new Map<string, Promise<AnimationEntry>>()
+  private active_skeleton_type: SkeletonType | null = null
   private skeleton_scale: number = 1.0
   private custom_import_count: number = 0
   private display_transform: (clip_pairs: TransformedAnimationClipPair[]) => void = () => {}
@@ -33,6 +35,7 @@ export class AnimationLibrary extends EventTarget {
    */
   public reset (skeleton_type: SkeletonType, skeleton_scale: number): void {
     this.clear()
+    this.active_skeleton_type = skeleton_type
     this.skeleton_scale = skeleton_scale
     this.animation_loader.set_skeleton_type(skeleton_type)
 
@@ -45,6 +48,70 @@ export class AnimationLibrary extends EventTarget {
       clip_pair: null
     }))
     this.sort_entries()
+  }
+
+  /**
+   * Loads user-saved native animations from IndexedDB for the active rig and
+   * merges them into the library so they behave identically to built-in clips.
+   */
+  public async load_saved_native_animations (): Promise<AnimationEntry[]> {
+    if (this.active_skeleton_type === null) {
+      return []
+    }
+
+    const expected_skeleton = this.active_skeleton_type
+    const records = await SavedNativeAnimationsStore.list_for_skeleton(expected_skeleton)
+    if (this.active_skeleton_type !== expected_skeleton || records.length === 0) {
+      return []
+    }
+
+    const added_entries: AnimationEntry[] = []
+    const clip_pairs_to_transform: TransformedAnimationClipPair[] = []
+
+    for (const record of records) {
+      if (this.find(record.id) !== undefined) {
+        continue
+      }
+
+      const original_clip = SavedNativeAnimationsStore.parse_record_clip(record, this.skeleton_scale)
+      const display_clip = AnimationUtility.deep_clone_animation_clip(original_clip)
+      const clip_pair: TransformedAnimationClipPair = {
+        original_animation_clip: original_clip,
+        display_animation_clip: display_clip,
+        metadata: {
+          source_type: 'saved-native',
+          tags: record.tags,
+          saved_id: record.id,
+          preview_frames: record.preview_frames
+        }
+      }
+
+      clip_pairs_to_transform.push(clip_pair)
+      added_entries.push({
+        id: record.id,
+        name: record.name,
+        metadata: clip_pair.metadata,
+        state: 'loaded',
+        clip_pair
+      })
+    }
+
+    if (added_entries.length > 0) {
+      this.display_transform(clip_pairs_to_transform)
+      this.entries.push(...added_entries)
+      this.sort_entries()
+    }
+
+    return added_entries
+  }
+
+  public remove_entry (id: string): boolean {
+    const idx = this.entries.findIndex(entry => entry.id === id)
+    if (idx === -1) {
+      return false
+    }
+    this.entries.splice(idx, 1)
+    return true
   }
 
   public clear (): void {
@@ -84,9 +151,12 @@ export class AnimationLibrary extends EventTarget {
    */
   public add_loaded_clips (clip_pairs: TransformedAnimationClipPair[]): AnimationEntry[] {
     const new_entries = clip_pairs.map((clip_pair): AnimationEntry => {
-      this.custom_import_count++
+      const saved_id = clip_pair.metadata.saved_id
+      const entry_id = saved_id !== undefined && saved_id !== ''
+        ? saved_id
+        : `custom-import-${++this.custom_import_count}`
       return {
-        id: `custom-import-${this.custom_import_count}`,
+        id: entry_id,
         name: clip_pair.display_animation_clip.name,
         metadata: clip_pair.metadata,
         state: 'loaded',

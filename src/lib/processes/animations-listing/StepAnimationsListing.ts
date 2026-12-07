@@ -23,8 +23,11 @@ import { Utility } from '../../Utilities.ts'
 import { type ThemeManager } from '../../ThemeManager.ts'
 import { AnimationSearch } from './AnimationSearch.ts'
 import { type TransformedAnimationClipPair } from './interfaces/TransformedAnimationClipPair.ts'
-import { type AnimationClipExportSelection } from './interfaces/AnimationExportSelection.ts'
+import { type AnimationClipExportSelection, type AnimationExportSelection } from './interfaces/AnimationExportSelection.ts'
 import { PropsManager } from './props/PropsManager.ts'
+import { SavedNativeAnimationsStore } from './SavedNativeAnimationsStore.ts'
+import { ProModeManager } from '../../ProModeManager.ts'
+import { ModalDialog } from '../../ModalDialog.ts'
 
 // Note: EventTarget is a built-ininterface and do not need to import it
 export class StepAnimationsListing extends EventTarget {
@@ -59,6 +62,7 @@ export class StepAnimationsListing extends EventTarget {
 
   // enable status for mirroring animations
   public mirror_animations_enabled: boolean = false
+  public in_place_animations_enabled: boolean = false
 
   // Animation search functionality
   public animation_search: AnimationSearch | null = null
@@ -94,6 +98,10 @@ export class StepAnimationsListing extends EventTarget {
         skeleton_scale: this.skeleton_scale,
         skeleton_type: this.skeleton_type
       }
+    })
+
+    this.custom_animation_importer.set_extractor_fallback_handler((file: File) => {
+      this.open_animation_extractor(file)
     })
 
     this.custom_animation_importer.addEventListener('import-success', (event: Event) => {
@@ -329,8 +337,54 @@ export class StepAnimationsListing extends EventTarget {
       this.update_filtered_animation_listing_ui()
     })
 
+    // handle deleting a saved native animation
+    this.animation_search?.addEventListener('delete-saved-animation', (event: Event) => {
+      const detail = (event as CustomEvent<{ animationId: string, animationName: string }>).detail
+      void this.confirm_and_delete_saved_animation(detail.animationId, detail.animationName)
+    })
+
     // play the first animation by default
     this.play_animation(this.animation_library.all()[0]?.id ?? null)
+    this.update_download_button_enabled()
+
+    // merge any user-saved native animations from IndexedDB
+    void this.animation_library.load_saved_native_animations().then((saved_entries) => {
+      if (saved_entries.length > 0 && this.animation_search !== null) {
+        this.animation_search.add_animations(saved_entries)
+        this.update_filtered_animation_listing_ui()
+        if (this.current_playing_id !== null) {
+          this.highlight_playing_animation_card(this.current_playing_id)
+        }
+      }
+    })
+  }
+
+  private async confirm_and_delete_saved_animation (animation_id: string, animation_name: string): Promise<void> {
+    const dialog = new ModalDialog(
+      'Remove Native Animation',
+      `<p>Remove <strong>${animation_name}</strong> from your saved native animations?</p>
+       <div class="mx-save-anim-actions">
+         <button type="button" id="mx-del-anim-cancel" class="secondary-button">Cancel</button>
+         <button type="button" id="mx-del-anim-confirm" class="mx-btn-danger-inline">Remove</button>
+       </div>`,
+      { customClass: 'mx-import-save-dialog' }
+    )
+    dialog.show()
+    const body = dialog.get_body_element()
+    body?.querySelector('#mx-del-anim-cancel')?.addEventListener('click', () => { dialog.remove() })
+    body?.querySelector('#mx-del-anim-confirm')?.addEventListener('click', () => {
+      void (async () => {
+        await SavedNativeAnimationsStore.delete_animation(animation_id)
+        this.animation_library.remove_entry(animation_id)
+        this.animation_search?.remove_animation(animation_id)
+        this.update_filtered_animation_listing_ui()
+        if (this.current_playing_id === animation_id) {
+          this.play_animation(this.animation_library.all()[0]?.id ?? null)
+        }
+        this.update_download_button_enabled()
+        dialog.remove()
+      })()
+    })
   }
 
   private onAnimationLoadProgress (progress: AnimationLoadProgress): void {
@@ -387,6 +441,13 @@ export class StepAnimationsListing extends EventTarget {
       AnimationUtility.apply_animation_mirroring(clip_pairs)
     }
 
+    if (this.in_place_animations_enabled) {
+      AnimationUtility.apply_in_place(
+        clip_pairs,
+        RigConfig.by_skeleton_type(this.skeleton_type)?.position_tracking_bone_name
+      )
+    }
+
     /// Apply the arm extension warp:
     AnimationUtility.apply_arm_extension_warp(clip_pairs, this.arm_extension_control.value())
 
@@ -417,6 +478,8 @@ export class StepAnimationsListing extends EventTarget {
     }
 
     this.current_playing_id = animation_id
+    this.highlight_playing_animation_card(animation_id)
+    this.update_download_button_enabled()
 
     const clip_pair = this.animation_library.find(animation_id)?.clip_pair
     if (clip_pair === undefined) {
@@ -463,12 +526,49 @@ export class StepAnimationsListing extends EventTarget {
     }
   }
 
+  private highlight_playing_animation_card (animation_id: string): void {
+    if (this.ui.dom_animation_clip_list === null) {
+      return
+    }
+
+    this.ui.dom_animation_clip_list
+      .querySelectorAll('.anim-item.is-playing, .anim-custom-item.is-playing')
+      .forEach((el) => { el.classList.remove('is-playing') })
+
+    const active_card = Array.from(
+      this.ui.dom_animation_clip_list.querySelectorAll<HTMLElement>('.anim-item, .anim-custom-item')
+    ).find((el) => el.getAttribute('data-animation-id') === animation_id)
+
+    active_card?.classList.add('is-playing')
+  }
+
+  public get_active_animation_name (): string | null {
+    if (this.current_playing_id === null) {
+      return null
+    }
+    return this.animation_library.find(this.current_playing_id)?.name ?? null
+  }
+
   private update_download_button_enabled (): void {
-    // see if any animations are selected for export, including ones hidden by filtering.
-    // if not we need to disable the "Download" button
-    const is_any_animation_selected: boolean = (this.animation_search?.get_selected_animation_ids().length ?? 0) > 0
+    const selected_count = this.animation_search?.get_selected_export_animation_count() ?? 0
+    const is_pro = ProModeManager.getInstance().is_pro()
+    const has_active_clip = this.current_playing_id !== null && this.animation_library.find(this.current_playing_id) !== undefined
+    const can_download = is_pro
+      ? (selected_count > 0 || has_active_clip)
+      : has_active_clip
+
+    if (this.ui.dom_animation_count !== null) {
+      if (is_pro && selected_count > 0) {
+        this.ui.dom_animation_count.textContent = String(selected_count)
+        this.ui.dom_animation_count.style.display = ''
+      } else {
+        this.ui.dom_animation_count.textContent = ''
+        this.ui.dom_animation_count.style.display = 'none'
+      }
+    }
+
     if (this.ui.dom_export_button != null) {
-      this.ui.dom_export_button.disabled = !is_any_animation_selected
+      this.ui.dom_export_button.disabled = !can_download
     }
   }
 
@@ -525,6 +625,26 @@ export class StepAnimationsListing extends EventTarget {
       this.play_animation(this.current_playing_id)
     })
 
+    // In-Place toggle (Mixamo-style horizontal root lock)
+    const in_place_checkbox = document.querySelector<HTMLInputElement>('#in-place-animations-checkbox')
+    in_place_checkbox?.addEventListener('change', () => {
+      this.in_place_animations_enabled = in_place_checkbox.checked
+      this.rebuild_warped_animations()
+      this.play_animation(this.current_playing_id)
+    })
+
+    // Playback speed slider
+    const speed_slider = document.querySelector<HTMLInputElement>('#animation-speed-slider')
+    const speed_value_label = document.querySelector<HTMLElement>('#animation-speed-value')
+    speed_slider?.addEventListener('input', () => {
+      const speed = Number(speed_slider.value)
+      if (!Number.isFinite(speed) || speed <= 0) return
+      this.animation_player.set_playback_speed(speed)
+      if (speed_value_label !== null) {
+        speed_value_label.textContent = `${speed.toFixed(2).replace(/\.?0+$/, '')}x`
+      }
+    })
+
     // event listener for animation view mode tabs (Library vs Selected)
     const animation_view_radios = document.querySelectorAll('input[name="animation-view-mode"]')
     animation_view_radios.forEach((radio) => {
@@ -543,7 +663,48 @@ export class StepAnimationsListing extends EventTarget {
     })
 
     // helps ensure we don't add event listeners multiple times
+    ProModeManager.getInstance().addEventListener('pro-mode-changed', () => {
+      this.update_download_button_enabled()
+    })
+
+    document.querySelector('#mx-extract-animations-btn')?.addEventListener('click', () => {
+      this.open_animation_extractor()
+    })
+
     this.has_added_event_listeners = true
+  }
+
+  public open_animation_extractor (initial_file?: File): void {
+    void import('./AnimationExtractorModal.ts').then(({ AnimationExtractorModal }) => {
+      const modal = new AnimationExtractorModal({
+        default_target_skeleton: this.skeleton_type,
+        static_root_path: this.static_root_path,
+        initial_file,
+        on_saved_to_library: (target_skeleton, records) => {
+          if (target_skeleton === this.skeleton_type) {
+            void this.animation_library.load_saved_native_animations().then((saved_entries) => {
+              if (saved_entries.length > 0 && this.animation_search !== null) {
+                this.animation_search.add_animations(saved_entries)
+                this.update_filtered_animation_listing_ui()
+                const first_saved = records[0]
+                if (first_saved !== undefined) {
+                  this.play_animation(first_saved.id)
+                }
+              }
+            })
+          } else {
+            this.dispatchEvent(new CustomEvent('extracted-animations-saved-other-rig', {
+              detail: { target_skeleton, records }
+            }))
+            new ModalDialog(
+              'Extracted Animations Saved',
+              `Saved ${records.length} native animation(s) to the <strong>${target_skeleton}</strong> rig library.`
+            ).show()
+          }
+        }
+      })
+      modal.open()
+    })
   }
 
   // called by ArmExtensionControl whenever the arm extension amount changes
@@ -566,7 +727,21 @@ export class StepAnimationsListing extends EventTarget {
    * clip for each selection so the export includes the current warps.
    */
   public async get_animation_clips_to_export (): Promise<AnimationClipExportSelection[]> {
-    const export_selections = this.animation_search?.get_selected_animation_export_selections() ?? []
+    const is_pro = ProModeManager.getInstance().is_pro()
+    const checked_selections = this.animation_search?.get_selected_animation_export_selections() ?? []
+
+    // Standard Mixamo mode always exports the currently active animation;
+    // Pro mode exports checked clips when any are checked, or falls back to the active clip.
+    const export_selections: AnimationExportSelection[] = (is_pro && checked_selections.length > 0)
+      ? checked_selections
+      : (this.current_playing_id !== null
+          ? [{ animation_id: this.current_playing_id, mirror_export_mode: 'none' }]
+          : [])
+
+    if (export_selections.length === 0) {
+      return []
+    }
+
     await this.animation_library.load_many(export_selections.map(selection => selection.animation_id))
 
     return export_selections.flatMap((selection) => {

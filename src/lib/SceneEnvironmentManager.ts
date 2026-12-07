@@ -30,7 +30,13 @@ export class SceneEnvironmentManager {
   ) {}
 
   public setup_environment (): void {
-    this.renderer.setSize(window.innerWidth, window.innerHeight)
+    const viewport_stage = document.getElementById('viewport-stage')
+    const initial_width = (viewport_stage !== null && viewport_stage.clientWidth > 0) ? viewport_stage.clientWidth : window.innerWidth
+    const initial_height = (viewport_stage !== null && viewport_stage.clientHeight > 0) ? viewport_stage.clientHeight : window.innerHeight
+
+    this.renderer.setSize(initial_width, initial_height)
+    this.camera.aspect = initial_width / initial_height
+    this.camera.updateProjectionMatrix()
     this.renderer.shadowMap.enabled = true
 
     // Set Filmic tone mapping for less saturated, more cinematic look
@@ -46,7 +52,7 @@ export class SceneEnvironmentManager {
     this.camera.position.set(0, 1.7, 15)
 
     Generators.create_window_resize_listener(this.renderer, this.camera)
-    document.body.appendChild(this.renderer.domElement)
+    ;(viewport_stage ?? document.body).appendChild(this.renderer.domElement)
 
     // center orbit controls around mid-section area with target change
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
@@ -80,6 +86,10 @@ export class SceneEnvironmentManager {
 
   public get_view_helper (): CustomViewHelper | undefined {
     return this.view_helper
+  }
+
+  public get_orbit_controls (): OrbitControls | undefined {
+    return this.controls
   }
 
   public enable_orbit_controls (enabled: boolean): void {
@@ -194,16 +204,16 @@ export class SceneEnvironmentManager {
   private get_environment_colors (): { grid_color: number, floor_color: number, light_strength: number } {
     if (this.theme_manager.get_current_theme() === 'light') {
       return {
-        grid_color: 0xcccccc,
-        floor_color: 0xecf0f1,
+        grid_color: 0xc8ccd4,
+        floor_color: 0xe6e8ec,
         light_strength: 14
       }
     }
 
     return {
-      grid_color: 0x4f6f6f,
-      floor_color: 0x2d4353,
-      light_strength: 10
+      grid_color: 0x4b4e54,
+      floor_color: 0x2c2e33,
+      light_strength: 11
     }
   }
 

@@ -1,31 +1,29 @@
-@import url('https://fonts.googleapis.com/css2?family=Jost&display=swap');
-
 /* CSS Variables for theming */
 :root {
-  /* Dark theme (default) */
-  --text-primary: white;
-  --text-alternate: #dae2e6;
-  --link-color: #d0d0d0;
+  /* Mixamo Studio Dark theme (default) */
+  --text-primary: #f0f2f5;
+  --text-alternate: #a7abb3;
+  --link-color: #5ca4ff;
 
-  --bg-primary: #2b4353;
-  --bg-alternate: #426074;
-  --bg-tertiary: #7a97aa;
+  --bg-primary: #27282b;
+  --bg-alternate: #313338;
+  --bg-tertiary: #42454c;
 
-  --nav-background: #1c3445;
-  --nav-active-item-bg: #4f6074;
+  --nav-background: #202124;
+  --nav-active-item-bg: #32343a;
   
-  --button-primary-bg: rgb(78, 132, 225);
-  --button-alternate-bg: rgba(78, 132, 225, 0.521);
-  --button-shadow-color: rgba(40, 64, 140, 0.705);
+  --button-primary-bg: #1473e6;
+  --button-alternate-bg: #0d66d0;
+  --button-shadow-color: rgba(0, 0, 0, 0.35);
 
-  --current-step-indicator: rgb(20, 43, 59);
+  --current-step-indicator: #1e2024;
 
-  --radio-button-group-bg: rgb(81, 114, 151);
-  --radio-button-group-hover: rgb(37, 65, 97);
+  --radio-button-group-bg: #1473e6;
+  --radio-button-group-hover: #2d3036;
 
-  --navigation-height: 40px;
-  --icon-size: 20px;
-  --navigation-icon-size: 30px;
+  --navigation-height: 48px;
+  --icon-size: 18px;
+  --navigation-icon-size: 24px;
 }
 
 /* Light theme */
@@ -99,8 +97,8 @@ nav .active-nav-item, nav a:hover {
 html, body, li, p, div, span, label, input,
 h1, h2, h3, h4, h5, h6, input, button, select {
     color: var(--text-primary);
-    font-family: 'Jost', sans-serif;
-    font-size: 14px;
+    font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Roboto', 'Helvetica Neue', Arial, sans-serif;
+    font-size: 13px;
     font-weight: 400;
     display: inline-block;
 }

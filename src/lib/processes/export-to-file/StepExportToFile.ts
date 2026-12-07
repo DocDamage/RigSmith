@@ -1,6 +1,4 @@
 import { UI } from '../../UI.ts'
-import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
-import { FBXExporter } from '@comfyorg/fbx-exporter-three'
 import { type AnimationClip, Scene, type SkinnedMesh, type Object3D } from 'three'
 import { type DownloadSettings, ExportContents, ExportFormat, type FbxExportPreset, fbx_export_axis_overrides } from './DownloadSettings.ts'
 import { ExportBoneNamingService } from './ExportBoneNamingService.ts'
@@ -16,7 +14,6 @@ import { PropsExportFilter } from '../animations-listing/props/PropsExportFilter
 export class StepExportToFile extends EventTarget {
   private readonly ui: UI = UI.getInstance()
   private animation_clips_to_export: AnimationClip[] = []
-  private readonly fbx_exporter: FBXExporter = new FBXExporter()
 
   public set_animation_clips_to_export (export_selections: AnimationClipExportSelection[]): void {
     this.animation_clips_to_export = []
@@ -77,7 +74,10 @@ export class StepExportToFile extends EventTarget {
     // The base animation data can contain tracks for joints the user removed (e.g. fingers),
     // and keyframe times can contain float32 duplicates that glTF validators reject.
     // This runs after bone renaming so the track names match the final bone names.
-    ExportAnimationCleanupService.clean_clips_for_export(export_clips, objects_to_export)
+    ExportAnimationCleanupService.clean_clips_for_export(export_clips, objects_to_export, {
+      fps: download_settings.export_fps(),
+      keyframe_reduction: download_settings.keyframe_reduction()
+    })
 
     // When exporting to a file, we need to temporarily move the exported objects to a new
     // scene. An object can only be part of one scene at a time, so we must move it back to
@@ -143,6 +143,7 @@ export class StepExportToFile extends EventTarget {
   }
 
   public async export_glb (exported_scene: Scene, animations_to_export: AnimationClip[], file_name: string): Promise<void> {
+    const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
     await new Promise<void>((resolve, reject) => {
       const gltf_exporter = new GLTFExporter()
 
@@ -166,9 +167,9 @@ export class StepExportToFile extends EventTarget {
             reject(new Error('Export result is not an ArrayBuffer'))
           }
         },
-        (error: any) => {
+        (error: unknown) => {
           console.log('An error happened during parsing', error)
-          reject(error) // Reject the promise if an error occurs
+          reject(error instanceof Error ? error : new Error(String(error))) // Reject the promise if an error occurs
         },
         export_options
       )
@@ -181,11 +182,13 @@ export class StepExportToFile extends EventTarget {
     file_name: string,
     fbx_export_preset: FbxExportPreset
   ): Promise<void> {
+    const { FBXExporter } = await import('@comfyorg/fbx-exporter-three')
+    const fbx_exporter = new FBXExporter()
     exported_scene.animations = animations_to_export
     const texture_compatibility_session = new FbxTextureCompatibilityService(exported_scene)
 
     try {
-      const result = await this.fbx_exporter.parseAsync(exported_scene, {
+      const result = await fbx_exporter.parseAsync(exported_scene, {
         preset: fbx_export_preset,
         ...fbx_export_axis_overrides(fbx_export_preset),
         includeAnimations: true,

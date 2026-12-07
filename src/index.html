@@ -1,17 +1,16 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <title style="display: none">Explore - Mesh2Motion</title>
+    <title>Mixamo Offline Studio - Mesh2Motion</title>
     <link rel="icon" type="image/png" href="./images/favicon.png"/>
     <link rel="shortcut icon" type="image/x-icon" href="./favicon.ico" />
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-</head>
-<body class="explore-page" style="margin: 0">
-    <!-- Script files-->
+
+    <!-- Script files -->
     <script type="module" src="./marketing/MarketingBootstrap.ts"></script>
 
-    <!-- Stylesheets-->
+    <!-- Stylesheets -->
     <link href="./styles.css" rel="stylesheet" crossorigin="anonymous" />
     <link rel="stylesheet" href="./radio-button-group.css" crossorigin="anonymous" />
     <link rel="stylesheet" href="./animation-player.css" crossorigin="anonymous" />
@@ -20,186 +19,244 @@
     <link rel="stylesheet" href="./marketing/marketing.css" crossorigin="anonymous" />
     <link rel="stylesheet" href="./offline.css" crossorigin="anonymous" />
     <link rel="stylesheet" href="./lib/processes/animations-listing/props/props.css" crossorigin="anonymous" />
+    <link rel="stylesheet" href="./mixamo-theme.css" crossorigin="anonymous" />
+</head>
+<body class="explore-page mx-studio-body" style="margin: 0">
 
-    <nav>
-        <div style="display: inline-flex; align-items: center;">
-            <a id="logo-branding" href="https://mesh2motion.org">
-                <img src="./images/mesh2motion.svg" width="130" alt="Mesh2Motion logo" />
+    <nav class="mx-navbar">
+        <div class="mx-nav-left">
+            <a id="logo-branding" class="mx-brand" href="/">
+                <span class="mx-brand-mark">M</span>
+                <span class="mx-brand-text">MIXAMO</span>
             </a>
-            <span class="active-nav-item">Explore</span>
-            <a href="/create.html">Use Your Model</a>
-            <a href="/retarget/index.html">Use Your Rigged Model</a>
-            <a href="/composer/index.html">Remix</a>
+
+            <button type="button" id="mx-tab-characters" class="mx-nav-tab" role="tab" aria-selected="false">
+                Characters
+            </button>
+            <button type="button" id="mx-tab-animations" class="mx-nav-tab active-nav-item" role="tab" aria-selected="true">
+                Animations
+            </button>
+
+            <span class="mx-nav-divider" aria-hidden="true"></span>
+
+            <a class="mx-nav-tab" href="/create.html">Auto-Rigger</a>
+            <a class="mx-nav-tab mx-pro-only" href="/retarget/index.html">Retarget</a>
+            <a class="mx-nav-tab mx-pro-only" href="/composer/index.html">Remix</a>
         </div>
 
-        <div style="display: inline-flex; align-items: center;">
+        <div class="mx-nav-right">
+            <button type="button" id="mx-nav-upload-btn" class="mx-nav-upload-btn">
+                Upload Character
+            </button>
             <div id="top-nav-links-mount"></div>
         </div>
     </nav>
 
-    <div id="header-ui-mount"></div>
-
-    <aside class="model-selection-section">
-        <!-- populated dynamically from RigConfig -->
-        <h2 class="sidebar-heading">Rig</h2>
-        <div id="skeleton-buttons"></div>
-
-        <div id="variation-section" style="display: none">
-            <h2 class="sidebar-heading">Model</h2>
-            <div id="variation-grid" class="variation-grid">
-                <!-- cards populated dynamically from RigConfig -->
-            </div>
-            <div id="variation-loading-container" class="variation-loading-container" style="display: none">
-                <div class="variation-loading-track">
-                    <span id="variation-loading-text" class="variation-loading-text">Loading model…</span>
-                    <div id="variation-loading-bar" class="variation-loading-bar"></div>
-                </div>
-            </div>
-        </div>
-    </aside>
-
-
-    <div id="tool-panel">
-        <!-- create a radio button group. There are two options. Move Skeleton, Rotate Mesh -->
-        <div id="tool-selection-group">
-           
-                <!-- <div style="margin-bottom: 1rem; padding: 0;">
-
-                    <span id="current-step-label"></span>
-                </div> -->
-
-                <div id="load-skeleton-tools">
-
-                    <span>
-                        <span style="max-width: 220px">Rotate Model to face front <br/> (blue origin line)</span>
-                        <div style="display: flex; flex-direction: row">
-                            <button class="secondary-button" id="rotate-model-x-button">X</button>
-                            <button class="secondary-button" id="rotate-model-y-button">Y</button>
-                            <button class="secondary-button" id="rotate-model-z-button">Z</button>
-                        </div>
-                    </span>
-
-
-                        <div style="display: flex; flex-direction: column; gap: 1rem;">
-                            <span>Skeleton template:</span>
-                            <select id="skeleton-selection">
-                                <!-- populated dynamically from RigConfig -->
-                            </select>
-                        </div>
-
+    <main class="mx-workspace">
+        <!-- Left Mixamo Browser (Characters / Animations) -->
+        <aside id="mx-left-panel" aria-label="Asset browser">
+            <!-- Characters Tab Pane -->
+            <div id="mx-characters-pane" class="mx-browser-pane" hidden>
+                <div class="mx-pane-header">
+                    <div class="mx-search-box">
+                        <span class="mx-search-icon" aria-hidden="true">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="11" cy="11" r="8" />
+                                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                            </svg>
+                        </span>
+                        <input type="text" id="mx-character-search" placeholder="Search Characters" aria-label="Search Characters" />
+                    </div>
+                    <div class="mx-pro-only">
+                        <div id="skeleton-buttons" class="mx-rig-pills"></div>
+                    </div>
+                    <div class="mx-step-pro-bar">
+                        <label class="mx-step-pro-switch" title="Show non-humanoid skeleton templates (Fox, Bird, Dragon, etc.)">
+                            <input type="checkbox" class="mx-step-pro-checkbox" aria-label="Pro Skeleton Types" />
+                            <span class="mx-step-pro-track" aria-hidden="true"><span class="mx-step-pro-thumb"></span></span>
+                            <span class="mx-step-pro-text">Creature Rigs</span>
+                            <span class="mx-pro-chip">PRO</span>
+                        </label>
+                    </div>
                 </div>
 
+                <div id="variation-section" class="mx-variation-section" style="display: none">
+                    <div id="variation-grid" class="variation-grid"></div>
+                    <div id="variation-loading-container" class="variation-loading-container" style="display: none">
+                        <div class="variation-loading-track">
+                            <span id="variation-loading-text" class="variation-loading-text">Loading model…</span>
+                            <div id="variation-loading-bar" class="variation-loading-bar"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
 
-            <span id="skeleton-step-actions">
+            <!-- Animations Tab Pane -->
+            <div id="mx-animations-pane" class="mx-browser-pane">
+                <span id="skinned-step-animation-export-options" class="mx-animations-mount">
+                    <div id="animations-listing">
+                        <div class="mx-pane-header">
+                            <div style="display: flex; gap: 6px; align-items: center;">
+                                <div class="mx-search-box" style="flex: 1;">
+                                    <span class="mx-search-icon" aria-hidden="true">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <circle cx="11" cy="11" r="8" />
+                                            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                                        </svg>
+                                    </span>
+                                    <input type="text" id="animation-filter" placeholder="Search Animations" aria-label="Search Animations" />
+                                </div>
+                                <button id="animation-tag-filter-button" class="secondary-button" data-tippy-content="Filter by tag" aria-label="Filter by tag" style="display: none">
+                                    <img src="images/icons/tag.svg" alt="" width="16" height="16" />
+                                    <span id="animation-tag-filter-count" style="display: none">0</span>
+                                </button>
+                            </div>
 
-                <!-- back to load skeleton -->
-                 <div class="display: flex; gap: 0.5rem;">
-                     <button class="no-style-button" id="action_back_to_load_skeleton" >&#x2039; Back</button>
-                     <button id="action_bind_pose" >Bind pose</button>
-                 </div>
-
-            </span>
-
-            <span id="skinned-step-animation-export-options">
-
-                <div id="animations-listing">
-
-                    <!-- Filter textbox and tab switcher side by side -->
-                    <div style="display: flex; gap: 1rem; align-items: flex-start;">
-                        <!-- Tab switcher for Library vs Selected animations -->
-                        <div class="pill-switch-group" aria-label="Animation view mode" style="margin: 0;">
-                            <div class="pill-switch">
-                                <input type="radio" id="animation-view-library" name="animation-view-mode" value="library" checked />
-                                <label for="animation-view-library">Library</label>
-                                <input type="radio" id="animation-view-selected" name="animation-view-mode" value="selected" />
-                                <label for="animation-view-selected">Selected</label>
+                            <div class="mx-anim-toolbar">
+                                <div class="mx-anim-toolbar-left mx-pro-only">
+                                    <div class="pill-switch-group" aria-label="Animation view mode" style="margin: 0;">
+                                        <div class="pill-switch">
+                                            <input type="radio" id="animation-view-library" name="animation-view-mode" value="library" checked />
+                                            <label for="animation-view-library">All</label>
+                                            <input type="radio" id="animation-view-selected" name="animation-view-mode" value="selected" />
+                                            <label for="animation-view-selected">Selected</label>
+                                        </div>
+                                    </div>
+                                    <button id="toggle-select-all-animations" class="secondary-button">Select All</button>
+                                </div>
+                                <div id="animation-listing-count" style="white-space: nowrap;">0 animations</div>
+                                <label class="mx-step-pro-switch mx-step-pro-compact" title="Enable multi-clip batch selection and export">
+                                    <input type="checkbox" class="mx-step-pro-checkbox" aria-label="Pro Batch Selection" />
+                                    <span class="mx-step-pro-track" aria-hidden="true"><span class="mx-step-pro-thumb"></span></span>
+                                    <span class="mx-step-pro-text">Batch</span>
+                                    <span class="mx-pro-chip">PRO</span>
+                                </label>
                             </div>
                         </div>
 
-                        <!-- Filter textbox for animations -->
-                        <span style="position: relative; flex: 1;">
-                            <input type="text" id="animation-filter" placeholder="Filter">
-                        </span>
-                    </div>
-                    
-                    <!-- Select all / Deselect all button and animation count -->
-                    <div id="toggle-select-all-container">
-                        <button id="toggle-select-all-animations" class="secondary-button">Select All</button>
-                        <button id="animation-tag-filter-button" class="secondary-button" data-tippy-content="Filter by tag" aria-label="Filter by tag" style="display: none">
-                            <img src="images/icons/tag.svg" alt="" width="20" height="20" />
-                            <span id="animation-tag-filter-count" style="display: none">0</span>
-                        </button>
-                        <div id="animation-listing-count" style="white-space: nowrap;">0 animations</div>
-                    </div>
-                    
-
-                    <!-- loading progress when animations start getting larger. -->
-                    <div id="animation-progress-loader-container" style="display: none">
-                        <div id="loading-status-text">Loading animation data</div>
-                        <div id="loading-progress-bar"></div>
-                        <div id="current-file-progress-bar"></div>
-                    </div>
-       
-        
-                    <!-- javascript will populate this item with animations
-                         that we get from the animations file(s)  -->
-                    <div id="animations-items"> </div>
-
-                    <div class="download-actions-row">
-                        
-                        <!-- testing the mirroring options. Hide this for now until we get a better implementation for per animations -->
-                        <div style="display: none" class="styled-checkbox icon-toggle">
-                            <input type="checkbox" id="mirror-animations-checkbox" name="mirror-animations" value="true" style="display:none;">
-                            <label for="mirror-animations-checkbox" data-tippy-content="Mirror animations"  tabindex="0">
-                                <img class="action-icon" src="images/icons/mirror.svg" alt="Mirror animations" />
-                            </label>
+                        <div id="animation-progress-loader-container" style="display: none">
+                            <div id="loading-status-text">Loading animation data</div>
+                            <div id="loading-progress-bar"></div>
+                            <div id="current-file-progress-bar"></div>
                         </div>
 
-                        <button class="secondary-button" id="import-animations-button" data-tippy-content="Import GLB or FBX animations. Mesh2Motion rigs are supported, and Mixamo animations can be retargeted onto the Human rig." aria-label="Import GLB or FBX animations. Mesh2Motion rigs are supported, and Mixamo animations can be retargeted onto the Human rig.">
-                            <img src="images/icons/upload.svg" alt="Upload" width="20" height="20" />
-                        </button>
-                        <input id="import-animations-input" type="file" accept=".glb,.fbx" multiple style="display:none" />
+                        <div id="animations-items" class="mx-animations-grid"></div>
+                    </div>
+                </span>
+            </div>
+        </aside>
 
-                        <div id="download-control-mount"></div>
+        <!-- Center 3D Viewport Stage -->
+        <section id="viewport-stage" aria-label="3D Character Preview">
+            <div id="header-ui-mount"></div>
+
+            <div class="mx-viewport-actions">
+                <button type="button" id="mx-reset-camera-btn" class="mx-viewport-pill-btn" title="Reset camera view">
+                    Reset Camera
+                </button>
+            </div>
+
+            <div id="animation-player-mount"></div>
+            <div id="view-control-hitbox"></div>
+            <span id="build-version"></span>
+        </section>
+
+        <!-- Right Mixamo Inspector -->
+        <aside id="tool-panel" aria-label="Inspector">
+            <div class="mx-inspector">
+                <div class="mx-cta-stack">
+                    <div id="download-control-mount"></div>
+                    <button type="button" id="mx-upload-character-btn" class="mx-upload-cta-btn">
+                        <img src="images/icons/upload.svg" alt="" width="14" height="14" />
+                        <span>Upload Character</span>
+                    </button>
+                </div>
+
+                <div class="mx-inspector-card">
+                    <div class="mx-inspector-title-block">
+                        <span class="mx-inspector-eyebrow">Active Clip</span>
+                        <span id="mx-inspector-anim-name" class="mx-inspector-heading">No animation selected</span>
+                        <span id="mx-inspector-char-name" class="mx-inspector-sub">Male</span>
                     </div>
 
+                    <div class="mx-toggle-row">
+                        <label for="in-place-animations-checkbox">In Place</label>
+                        <input type="checkbox" id="in-place-animations-checkbox" name="in-place-animations" />
+                    </div>
 
-       
+                    <div class="mx-toggle-row">
+                        <label for="mirror-animations-checkbox">Mirror</label>
+                        <input type="checkbox" id="mirror-animations-checkbox" name="mirror-animations" value="true" />
+                    </div>
+
+                    <div id="arm-extension-mount"></div>
+
+                    <div class="mx-param-block">
+                        <div class="mx-param-header">
+                            <label for="animation-speed-slider">Speed</label>
+                            <span id="animation-speed-value" class="mx-speed-badge">1x</span>
+                        </div>
+                        <div class="mx-param-slider-row">
+                            <input type="range" id="animation-speed-slider" min="0.25" max="2.0" step="0.05" value="1.0" style="flex: 1" />
+                        </div>
+                    </div>
                 </div>
-        
-               
+
+                <button class="secondary-button mx-import-anim-btn" id="import-animations-button"
+                    data-tippy-content="Import GLB or FBX animations and save them permanently as native animations in the app."
+                    aria-label="Add & Save Native Animation">
+                    <img src="images/icons/upload.svg" alt="Upload" width="14" height="14" />
+                    <span>Add Native Animation</span>
+                </button>
+                <input id="import-animations-input" type="file" accept=".glb,.fbx,.gltf,.zip" multiple style="display:none" />
+
+                <button type="button" class="secondary-button mx-import-anim-btn" id="mx-extract-animations-btn"
+                    title="Extract animations from any humanoid or creature character (.FBX, .GLB, .GLTF, .ZIP)">
+                    <img src="images/icons/upload.svg" alt="" width="14" height="14" />
+                    <span>Extract from Character</span>
+                </button>
+
+                <div class="mx-inspector-pro-card">
+                    <label class="mx-step-pro-switch" title="Reveal advanced Mesh2Motion controls (Batch Export, Props, Retarget, Remix, Creature Rigs)">
+                        <input type="checkbox" class="mx-step-pro-checkbox" aria-label="Pro Mode Options" />
+                        <span class="mx-step-pro-track" aria-hidden="true"><span class="mx-step-pro-thumb"></span></span>
+                        <span class="mx-step-pro-text">Pro Inspector &amp; Tools</span>
+                        <span class="mx-pro-chip">PRO</span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Compatibility hidden mount for step-label updates -->
+            <span id="current-step-label" style="display: none"></span>
+            <span id="skeleton-step-actions" style="display: none">
+                <button class="no-style-button" id="action_back_to_load_skeleton" style="display: none"></button>
+                <button id="action_bind_pose" style="display: none"></button>
             </span>
+            <span id="skinned-step-tools" style="display: none"></span>
+            <div id="load-skeleton-tools" style="display: none">
+                <button id="rotate-model-x-button"></button>
+                <button id="rotate-model-y-button"></button>
+                <button id="rotate-model-z-button"></button>
+                <select id="skeleton-selection"></select>
+            </div>
+        </aside>
+    </main>
 
-
-        </div>
-
-    </div> <!-- end tool-panel-->
-
-    <!-- floating props toggle and panel docked to the left of the tool panel -->
-    <div id="props-dock" style="display: none">
+    <!-- Floating props toggle and panel docked to the left of the right inspector (Pro) -->
+    <div id="props-dock" class="mx-pro-only" style="display: none">
         <button class="secondary-button" id="props-toggle-button" aria-expanded="false" aria-controls="props-panel" data-tippy-content="Attach props to the hands" aria-label="Attach props to the hands">
-            <img src="images/icons/props.svg" alt="Props" width="32" height="32" />
+            <img src="images/icons/props.svg" alt="Props" width="24" height="24" />
             Props
         </button>
         <div id="props-panel" class="props-panel" role="region" aria-label="Props" hidden>
             <div id="props-right-hand" class="prop-picker"></div>
             <div id="props-left-hand" class="prop-picker"></div>
             <button class="secondary-button" id="props-close-button" data-tippy-content="Close props" aria-label="Close props">
-                <img src="images/icons/props.svg" alt="" width="32" height="32" />
+                <img src="images/icons/props.svg" alt="" width="24" height="24" />
                 Props
             </button>
         </div>
     </div>
-
-    <div id="animation-player-mount"></div>
-
-
-    <!-- 3d view control hit box. It is just a container to help with 3d view controls. -->
-    <div id="view-control-hitbox"></div>
-
-
-    <!-- build version information-->
-    <span id="build-version"></span>
 
 </body>
 </html>

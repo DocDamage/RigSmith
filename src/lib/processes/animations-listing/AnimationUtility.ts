@@ -1,4 +1,4 @@
-import { AnimationClip, Quaternion, Vector3, type KeyframeTrack, type QuaternionKeyframeTrack } from 'three'
+import { AnimationClip, NumberKeyframeTrack, Quaternion, QuaternionKeyframeTrack, Vector3, VectorKeyframeTrack, type KeyframeTrack } from 'three'
 import type { TransformedAnimationClipPair } from './interfaces/TransformedAnimationClipPair'
 import { RigConfig } from '../../RigConfig'
 
@@ -46,6 +46,42 @@ export class AnimationUtility {
     })
   }
 
+  /**
+   * Locks horizontal (X and Z) translation on the root/position-tracking bone so
+   * locomotion clips play in place while preserving vertical bounce.
+   */
+  static apply_in_place (
+    animation_clips: TransformedAnimationClipPair[],
+    position_tracking_bone_name: string | undefined
+  ): void {
+    const tracking_suffix = position_tracking_bone_name !== undefined
+      ? `${position_tracking_bone_name.toLowerCase()}.position`
+      : null
+
+    animation_clips.forEach((clip_pair: TransformedAnimationClipPair) => {
+      clip_pair.display_animation_clip.tracks.forEach((track: KeyframeTrack) => {
+        const lower_name = track.name.toLowerCase()
+        const is_root_pos = lower_name.endsWith('root.position') || lower_name === '.position'
+        const is_tracking_pos = tracking_suffix !== null && lower_name.includes(tracking_suffix)
+        if (!is_root_pos && !is_tracking_pos) {
+          return
+        }
+
+        const values = track.values
+        if (values.length < 3) {
+          return
+        }
+
+        const anchor_x = values[0]
+        const anchor_z = values[2]
+        for (let i = 0; i < values.length; i += 3) {
+          values[i] = anchor_x
+          values[i + 2] = anchor_z
+        }
+      })
+    })
+  }
+
   static deep_clone_animation_clip (clip: AnimationClip): AnimationClip {
     const tracks = clip.tracks.map((track: KeyframeTrack) => track.clone())
     return new AnimationClip(clip.name, clip.duration, tracks)
@@ -70,6 +106,104 @@ export class AnimationUtility {
     ])
 
     return mirrored_clip
+  }
+
+  /**
+   * Trims an AnimationClip to [start_time, end_time], interpolating exact
+   * boundary keyframes and shifting times so the trimmed clip starts at 0.
+   */
+  static trim_clip (source_clip: AnimationClip, start_time: number, end_time: number): AnimationClip {
+    const duration = Math.max(source_clip.duration, 0)
+    const start = Math.max(0, Math.min(start_time, duration))
+    const end = Math.max(start, Math.min(end_time, duration))
+    const new_duration = end - start
+
+    if (new_duration <= 1e-5 || (start <= 1e-5 && Math.abs(end - duration) <= 1e-5)) {
+      return AnimationUtility.deep_clone_animation_clip(source_clip)
+    }
+
+    const new_tracks: KeyframeTrack[] = []
+    for (const track of source_clip.tracks) {
+      if (track.times.length === 0) continue
+
+      const value_size = track.getValueSize()
+      const is_quat = track.ValueTypeName === 'quaternion' && value_size === 4
+      const sampled_times: number[] = [0]
+      const sampled_values: number[] = []
+
+      const push_sample = (t_abs: number): void => {
+        const vals = AnimationUtility.sample_track_value(track, t_abs, is_quat)
+        sampled_values.push(...vals)
+      }
+
+      push_sample(start)
+
+      for (let i = 0; i < track.times.length; i++) {
+        const t = track.times[i]
+        if (t > start + 1e-5 && t < end - 1e-5) {
+          sampled_times.push(t - start)
+          for (let c = 0; c < value_size; c++) {
+            sampled_values.push(track.values[i * value_size + c])
+          }
+        }
+      }
+
+      sampled_times.push(new_duration)
+      push_sample(end)
+
+      const times_arr = new Float32Array(sampled_times)
+      const values_arr = new Float32Array(sampled_values)
+
+      if (is_quat) {
+        new_tracks.push(new QuaternionKeyframeTrack(track.name, times_arr, values_arr))
+      } else if (value_size === 1) {
+        new_tracks.push(new NumberKeyframeTrack(track.name, times_arr, values_arr))
+      } else {
+        new_tracks.push(new VectorKeyframeTrack(track.name, times_arr, values_arr))
+      }
+    }
+
+    return new AnimationClip(source_clip.name, new_duration, new_tracks)
+  }
+
+  private static sample_track_value (track: KeyframeTrack, t: number, is_quaternion: boolean): number[] {
+    const times = track.times
+    const values = track.values
+    const value_size = track.getValueSize()
+    const last = times.length - 1
+
+    if (t <= times[0]) {
+      return Array.from(values.slice(0, value_size))
+    }
+    if (t >= times[last]) {
+      return Array.from(values.slice(last * value_size, (last + 1) * value_size))
+    }
+
+    let low = 0
+    let high = last
+    while (low + 1 < high) {
+      const mid = (low + high) >> 1
+      if (times[mid] <= t) low = mid
+      else high = mid
+    }
+
+    const span = times[high] - times[low]
+    const alpha = span > 1e-7 ? (t - times[low]) / span : 0
+
+    if (is_quaternion) {
+      const q0 = new Quaternion(values[low * 4], values[low * 4 + 1], values[low * 4 + 2], values[low * 4 + 3])
+      const q1 = new Quaternion(values[high * 4], values[high * 4 + 1], values[high * 4 + 2], values[high * 4 + 3])
+      const q = new Quaternion().slerpQuaternions(q0, q1, alpha)
+      return [q.x, q.y, q.z, q.w]
+    }
+
+    const out: number[] = []
+    for (let c = 0; c < value_size; c++) {
+      const v0 = values[low * value_size + c]
+      const v1 = values[high * value_size + c]
+      out.push(v0 + (v1 - v0) * alpha)
+    }
+    return out
   }
 
   /// Removes position tracks from animation clips, keeping only rotation tracks.

@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <title style="display: none">Create - Mesh2Motion</title>
+    <title>Auto-Rigger - Mixamo Offline Studio</title>
     <link rel="icon" type="image/png" href="./images/favicon.png" />
     <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico" />
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   </head>
-  <body style="margin: 0">
+  <body class="mx-studio-body mx-create-page" style="margin: 0">
     <script type="module" src="./CustomModelUploadBootstrap.ts"></script>
     <link href="./styles.css" rel="stylesheet" crossorigin="anonymous" />
     <link
@@ -24,27 +24,49 @@
     <link rel="stylesheet" href="./settings-dropdown.css" crossorigin="anonymous" />
     <link rel="stylesheet" href="./offline.css" crossorigin="anonymous" />
     <link rel="stylesheet" href="./lib/processes/animations-listing/props/props.css" crossorigin="anonymous" />
+    <link rel="stylesheet" href="./mixamo-theme.css" crossorigin="anonymous" />
 
 
-    <nav>
-      <div style="display: inline-flex; align-items: center">
-        <a id="logo-branding" href="https://mesh2motion.org"
-          ><img src="./images/mesh2motion.svg" width="130" alt="Mesh2Motion logo"
-        /></a>
-        <a href="/">Explore</a>
-        <span class="active-nav-item">Use Your Model</span>
-        <a href="/retarget/index.html">Use Your Rigged Model</a>
-        <a href="/composer/index.html">Remix</a>
+    <nav class="mx-navbar">
+      <div class="mx-nav-left">
+        <a id="logo-branding" class="mx-brand" href="/">
+          <span class="mx-brand-mark">M</span>
+          <span class="mx-brand-text">MIXAMO</span>
+        </a>
+        <a class="mx-nav-tab" href="/?tab=characters">Characters</a>
+        <a class="mx-nav-tab" href="/?tab=animations">Animations</a>
+        <span class="mx-nav-divider" aria-hidden="true"></span>
+        <span class="mx-nav-tab active-nav-item">Auto-Rigger</span>
+        <a class="mx-nav-tab mx-pro-only" href="/retarget/index.html">Retarget</a>
+        <a class="mx-nav-tab mx-pro-only" href="/composer/index.html">Remix</a>
       </div>
 
-      <div style="display: inline-flex; align-items: center;">
-      <div id="top-nav-links-mount"></div>
+      <div class="mx-nav-right">
+        <div id="top-nav-links-mount"></div>
       </div>
     </nav>
 
-    <div id="header-ui-mount"></div>
+    <main class="mx-workspace">
+    <section id="viewport-stage" aria-label="3D Auto-Rigger Viewport">
+      <div id="header-ui-mount"></div>
+      <div id="animation-player-mount"></div>
+      <div id="view-control-hitbox"></div>
+      <div id="selected-bone-overlay">
+        <span class="selected-bone-overlay-chip">
+          <span class="selected-bone-overlay-label">Selected Bone</span> 
+          <span id="selected-bone-overlay-text"></span>
+        </span>
+      </div>
+      <span id="build-version"></span>
+    </section>
 
     <div id="tool-panel">
+      <div id="mx-autorig-stepper" class="mx-autorig-stepper" aria-label="Auto-Rigger steps">
+        <span class="mx-step-dot" data-step="load-model">1. Upload</span>
+        <span class="mx-step-dot" data-step="load-skeleton">2. Orient</span>
+        <span class="mx-step-dot" data-step="edit-skeleton">3. Markers</span>
+        <span class="mx-step-dot" data-step="animations-export">4. Preview</span>
+      </div>
       <!-- create a radio button group. There are two options. Move Skeleton, Rotate Mesh -->
       <div id="tool-selection-group">
         <div style="margin-bottom: 1rem; padding: 0">
@@ -72,36 +94,50 @@
             accept=".glb, .zip, .fbx"
           />
 
-          <div style="text-align: center; font-size: 1.5rem">or</div>
-
-          <div class="alternate-background-section">
-            <p style="margin: 0">Reference model</p>
-            <select id="model-selection">
-              <option value="models/model-human.glb">Human</option>
-              <option value="models/model-fox.glb">Fox</option>
-              <option value="models/model-bird.glb">Bird</option>
-              <option value="models/model-dragon.glb">Dragon</option>
-              <option value="models/model-kaiju.glb">Kaiju</option>
-            </select>
-            <button id="load-model-button">Load</button>
+          <div class="mx-step-pro-bar">
+            <label class="mx-step-pro-switch" title="Show reference models and material debug mode">
+              <input type="checkbox" class="mx-step-pro-checkbox" aria-label="Pro Upload Options" />
+              <span class="mx-step-pro-track" aria-hidden="true"><span class="mx-step-pro-thumb"></span></span>
+              <span class="mx-step-pro-text">Pro Options</span>
+              <span class="mx-pro-chip">PRO</span>
+            </label>
           </div>
 
-          <div class="styled-checkbox">
-            <input
-              type="checkbox"
-              id="load-model-debug-checkbox"
-              name="load-model-debug-checkbox"
-            />
-            <label for="load-model-debug-checkbox">Debug</label>
+          <div class="mx-pro-only" style="display: flex; flex-direction: column; gap: 0.75rem;">
+            <div style="text-align: center; font-size: 1.5rem">or</div>
 
-            <img 
-              data-tippy-content="Replaces all materials with a 'normal' shader for debugging"
-              src="images/icons/help.svg" alt="Help" width="20" height="20" />
+            <div class="alternate-background-section">
+              <p style="margin: 0">Reference model</p>
+              <select id="model-selection">
+                <option value="models/model-human.glb">Human</option>
+                <option value="models/model-fox.glb">Fox</option>
+                <option value="models/model-bird.glb">Bird</option>
+                <option value="models/model-dragon.glb">Dragon</option>
+                <option value="models/model-kaiju.glb">Kaiju</option>
+              </select>
+              <button id="load-model-button">Load</button>
+            </div>
 
+            <div class="styled-checkbox">
+              <input
+                type="checkbox"
+                id="load-model-debug-checkbox"
+                name="load-model-debug-checkbox"
+              />
+              <label for="load-model-debug-checkbox">Debug</label>
+
+              <img 
+                data-tippy-content="Replaces all materials with a 'normal' shader for debugging"
+                src="images/icons/help.svg" alt="Help" width="20" height="20" />
+
+            </div>
           </div>
         </div>
 
         <div id="load-skeleton-tools">
+          <div class="mx-standard-only mx-step-hint">
+            Use the buttons below so your character stands upright and faces directly forward toward the blue line.
+          </div>
 
           <span>
             <span style="max-width: 220px"
@@ -121,79 +157,148 @@
             </div>
           </span>
 
-          <hr />
-
-          <span style="max-width: 220px">
-            <span>Position model</span>
-
-            <button
-            class="link-button"
-            id="analyze-model-link"
-          >
-            Analyze Import
-          </button>
-
-            <div style="display: flex; flex-direction: column; gap: 0.5rem">
-              <button class="secondary-button" id="reset-model-position-button">
-                Reset position
-              </button>
-              <button class="secondary-button" id="auto-align-model-button">
-                Auto-align to floor
-              </button>
-            </div>
-          </span>
-
-          <hr />
-
-          <div style="display: flex; flex-direction: column; gap: 1rem;">
-            <span>Skeleton template</span>
-            <select id="skeleton-selection">
-              <!-- populated dynamically from RigConfig -->
-            </select>
+          <div style="display: flex; flex-direction: column; gap: 0.5rem">
+            <button class="secondary-button" id="auto-align-model-button">
+              Auto-align to floor
+            </button>
           </div>
 
-          <!-- Hand skeleton options for human skeleton -->
-          <div id="hand-skeleton-options" class="alternate-background-section">
-            <span style="display: flex; gap: 1rem;">
-              <span>Hand Options</span>
+          <div class="mx-step-pro-bar">
+            <label class="mx-step-pro-switch" title="Show skeleton template picker (creature rigs), hand options, scale slider, and import analysis">
+              <input type="checkbox" class="mx-step-pro-checkbox" aria-label="Pro Orient Options" />
+              <span class="mx-step-pro-track" aria-hidden="true"><span class="mx-step-pro-thumb"></span></span>
+              <span class="mx-step-pro-text">Pro Rig &amp; Scale Options</span>
+              <span class="mx-pro-chip">PRO</span>
+            </label>
+          </div>
 
-              <img data-tippy-content="Variations on which finger bones you want to keep. Single Hand Bone removes all fingers and keeps only the hand bone." src="images/icons/help.svg" alt="Help" width="20" height="20" />
+          <div class="mx-pro-only" style="display: flex; flex-direction: column; gap: 0.75rem;">
+            <hr />
 
+            <span style="max-width: 220px">
+              <span>Position model</span>
+
+              <button
+              class="link-button"
+              id="analyze-model-link"
+            >
+              Analyze Import
+            </button>
+
+              <div style="display: flex; flex-direction: column; gap: 0.5rem">
+                <button class="secondary-button" id="reset-model-position-button">
+                  Reset position
+                </button>
+              </div>
             </span>
-            <select id="hand-skeleton-selection">
-              <option value="all-fingers">All Fingers</option>
-              <option value="thumb-and-index">Thumb + Main Finger</option>
-              <option value="simplified-hand">All Fingers - Simplified</option>
-              <option value="single-bone">Single Hand Bone</option>
-            </select>
-          </div>
 
-          <!-- scale skeleton to get it close to the model size -->
-          <div id="scale-skeleton-controls" style="display: none; flex-direction: column;">
-            <div style="display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 1rem;">
-              <label style="display:inline-flex">Scale skeleton</label>
+            <hr />
 
-              <img data-tippy-content="Adjust the overall scale of the skeleton" src="images/icons/help.svg" alt="Help" width="20" height="20" />
-
-              <button class="secondary-button" id="reset-skeleton-scale-button">
-                <img src="images/icons/reset.svg" alt="Reset Skeleton Scale" width="20" height="20" />
-              </button>
+            <div style="display: flex; flex-direction: column; gap: 1rem;">
+              <span>Skeleton template</span>
+              <select id="skeleton-selection">
+                <!-- populated dynamically from RigConfig -->
+              </select>
             </div>
-            <div style="display: flex; flex-direction: row; gap: 1rem; justify-content: flex-start; align-items: center;">
-              <span id="scale-skeleton-percentage-display">100%</span>
-              <input id="scale-skeleton-input" style="flex-grow: 1;" type="range" min=".10" max="2.00" value="1.0" step="0.01" />
+
+            <!-- Hand skeleton options for human skeleton -->
+            <div id="hand-skeleton-options" class="alternate-background-section">
+              <span style="display: flex; gap: 1rem;">
+                <span>Hand Options</span>
+
+                <img data-tippy-content="Variations on which finger bones you want to keep. Single Hand Bone removes all fingers and keeps only the hand bone." src="images/icons/help.svg" alt="Help" width="20" height="20" />
+
+              </span>
+              <select id="hand-skeleton-selection">
+                <option value="all-fingers">All Fingers</option>
+                <option value="thumb-and-index">Thumb + Main Finger</option>
+                <option value="simplified-hand">All Fingers - Simplified</option>
+                <option value="single-bone">Single Hand Bone</option>
+              </select>
+            </div>
+
+            <!-- scale skeleton to get it close to the model size -->
+            <div id="scale-skeleton-controls" style="display: none; flex-direction: column;">
+              <div style="display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 1rem;">
+                <label style="display:inline-flex">Scale skeleton</label>
+
+                <img data-tippy-content="Adjust the overall scale of the skeleton" src="images/icons/help.svg" alt="Help" width="20" height="20" />
+
+                <button class="secondary-button" id="reset-skeleton-scale-button">
+                  <img src="images/icons/reset.svg" alt="Reset Skeleton Scale" width="20" height="20" />
+                </button>
+              </div>
+              <div style="display: flex; flex-direction: row; gap: 1rem; justify-content: flex-start; align-items: center;">
+                <span id="scale-skeleton-percentage-display">100%</span>
+                <input id="scale-skeleton-input" style="flex-grow: 1;" type="range" min=".10" max="2.00" value="1.0" step="0.01" />
+              </div>
             </div>
           </div>
 
           <div style="display: flex; gap: 0.5rem;">
             <button class="no-style-button" id="action_back_to_load_model">&#x2039; Back</button>
-            <button id="load-skeleton-button">Edit Skeleton &nbsp;&#x203a;</button>
+            <button id="load-skeleton-button">Next &nbsp;&#x203a;</button>
           </div>
         </div>
 
         <span id="skeleton-step-actions">
+          <!-- Standard Mixamo Marker Placement UI -->
+          <div id="mx-marker-panel" class="mx-standard-only mx-marker-panel">
+            <p class="mx-step-hint">
+              Drag each colored marker onto the matching joint on your character.
+            </p>
+
+            <div class="mx-marker-legend">
+              <div class="mx-marker-legend-item"><span class="mx-legend-dot" style="--dot-color: #2ecc71"></span>Chin</div>
+              <div class="mx-marker-legend-item"><span class="mx-legend-dot" style="--dot-color: #3b82f6"></span>Wrists</div>
+              <div class="mx-marker-legend-item"><span class="mx-legend-dot" style="--dot-color: #eab308"></span>Elbows</div>
+              <div class="mx-marker-legend-item"><span class="mx-legend-dot" style="--dot-color: #a855f7"></span>Knees</div>
+              <div class="mx-marker-legend-item"><span class="mx-legend-dot" style="--dot-color: #e85a34"></span>Groin</div>
+            </div>
+
+            <div class="styled-checkbox">
+              <input type="checkbox" id="mx-marker-symmetry" checked />
+              <label for="mx-marker-symmetry">Use Symmetry</label>
+            </div>
+
+            <div class="mx-marker-lod-group">
+              <label for="mx-marker-lod">Skeleton LOD</label>
+              <select id="mx-marker-lod">
+                <option value="all-fingers">Standard Skeleton (65)</option>
+                <option value="thumb-and-index">2 Fingers (Thumb + Index)</option>
+                <option value="single-bone">No Fingers (25)</option>
+              </select>
+            </div>
+
+            <button type="button" id="mx-marker-reset" class="secondary-button">Reset Markers</button>
+
+            <div class="mx-step-pro-bar">
+              <label class="mx-step-pro-switch" title="Switch to full 3D bone gizmo, mesh-volume drag, weight preview, and head weight correction">
+                <input type="checkbox" class="mx-step-pro-checkbox" aria-label="Pro 3D Rig Editor" />
+                <span class="mx-step-pro-track" aria-hidden="true"><span class="mx-step-pro-thumb"></span></span>
+                <span class="mx-step-pro-text">Pro 3D Bone &amp; Weight Editor</span>
+                <span class="mx-pro-chip">PRO</span>
+              </label>
+            </div>
+
+            <div style="display: flex; gap: 0.5rem; margin-top: 0.25rem;">
+              <button type="button" class="no-style-button" id="mx-marker-back">&#x2039; Back</button>
+              <button type="button" id="mx-marker-next">Next &nbsp;&#x203a;</button>
+            </div>
+          </div>
+
+          <!-- Pro Mesh2Motion 3D Skeleton Editor -->
+          <div id="mx-pro-skeleton-panel" class="mx-pro-only mx-pro-skeleton-panel">
+            <div class="mx-step-pro-bar">
+              <label class="mx-step-pro-switch" title="Switch back to Mixamo 2D joint markers">
+                <input type="checkbox" class="mx-step-pro-checkbox" aria-label="Pro 3D Rig Editor" />
+                <span class="mx-step-pro-track" aria-hidden="true"><span class="mx-step-pro-thumb"></span></span>
+                <span class="mx-step-pro-text">Pro 3D Bone &amp; Weight Editor</span>
+                <span class="mx-pro-chip">PRO</span>
+              </label>
+            </div>
           <!-- undo/redo system-->
-          <fieldset style="position: fixed; right: 300px; top: 52px;">
+          <fieldset style="position: fixed; right: 376px; top: 60px;">
             <div style="display: flex; gap: 2px;">
               <button id="undo-button" class="secondary-button" title="Undo (Ctrl+Z)" disabled>
                 <img src="images/icons/undo.png" alt="Undo" width="16" height="16" />
@@ -353,9 +458,10 @@
           </div>
 
           <!-- back to load skeleton -->
-          <div class="display: flex; gap: 0.5rem;">
+          <div style="display: flex; gap: 0.5rem;">
             <button class="no-style-button" id="action_back_to_load_skeleton">&#x2039; Back</button>
             <button id="action_bind_pose">Bind pose</button>
+          </div>
           </div>
         </span>
 
@@ -383,7 +489,7 @@
           </div>
 
           <span id="weight-paint-paint-tools" style="display: flex; flex-direction: column; gap: 0.75rem;">
-            <fieldset style="position: fixed; right: 300px; top: 52px;">
+            <fieldset style="position: fixed; right: 376px; top: 60px;">
               <div style="display: flex; gap: 2px;">
                 <button id="weight-paint-step-undo" class="secondary-button" title="Undo (Ctrl+Z)" disabled>
                   <img src="images/icons/undo.png" alt="Undo" width="16" height="16" />
@@ -471,7 +577,38 @@
         </span>
 
         <span id="skinned-step-animation-export-options">
-          <div id="animations-listing">
+          <!-- Standard Mixamo Auto-Rig Complete Review Card -->
+          <div id="mx-autorig-review-panel" class="mx-standard-only mx-autorig-review-panel">
+            <h3>Auto-Rig Complete</h3>
+            <p class="mx-step-hint">
+              Your character is rigged and animated in the viewport. Click <strong>Finish</strong> to browse and download all animations in the Studio.
+            </p>
+
+            <div class="mx-step-pro-bar">
+              <label class="mx-step-pro-switch" title="Show full Mesh2Motion animation library, arm extension, and direct multi-clip export here">
+                <input type="checkbox" class="mx-step-pro-checkbox" aria-label="Pro Animation & Export Options" />
+                <span class="mx-step-pro-track" aria-hidden="true"><span class="mx-step-pro-thumb"></span></span>
+                <span class="mx-step-pro-text">Pro Multi-Clip Export</span>
+                <span class="mx-pro-chip">PRO</span>
+              </label>
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 0.65rem; margin-top: 0.5rem;">
+              <button type="button" class="mx-finish-to-studio-btn">Finish — Open in Studio &nbsp;&#x203a;</button>
+              <button type="button" id="mx-review-back-btn" class="secondary-button">&#x2039; Adjust Markers</button>
+            </div>
+          </div>
+
+          <div id="animations-listing" class="mx-pro-only">
+            <div class="mx-step-pro-bar">
+              <label class="mx-step-pro-switch" title="Return to simple Mixamo Finish to Studio card">
+                <input type="checkbox" class="mx-step-pro-checkbox" aria-label="Pro Animation & Export Options" />
+                <span class="mx-step-pro-track" aria-hidden="true"><span class="mx-step-pro-thumb"></span></span>
+                <span class="mx-step-pro-text">Pro Multi-Clip Export</span>
+                <span class="mx-pro-chip">PRO</span>
+              </label>
+            </div>
+            <button type="button" class="mx-finish-to-studio-btn mx-finish-studio-secondary">Send Character to Studio &nbsp;&#x203a;</button>
             <!-- Filter textbox and tab switcher side by side -->
             <div style="display: flex; gap: 1rem; align-items: flex-start;">
                 <!-- Tab switcher for Library vs Selected animations -->
@@ -567,9 +704,10 @@
       </div>
     </div>
     <!-- end tool-panel-->
+    </main>
 
-    <!-- floating props toggle and panel docked to the left of the tool panel -->
-    <div id="props-dock" style="display: none">
+    <!-- floating props toggle and panel docked to the left of the tool panel (Pro) -->
+    <div id="props-dock" class="mx-pro-only" style="display: none">
       <button
         class="secondary-button"
         id="props-toggle-button"
@@ -596,23 +734,7 @@
       </div>
     </div>
 
-    <div id="animation-player-mount"></div>
-
-    <!-- 3d view controls shown on bottom right. This helps with click events -->
-    <div id="view-control-hitbox"></div>
-
-    <!-- large overlay banner showing the currently selected bone while editing the skeleton -->
-    <div id="selected-bone-overlay">
-      <span class="selected-bone-overlay-chip">
-        <span class="selected-bone-overlay-label">Selected Bone</span> 
-        <span id="selected-bone-overlay-text"></span>
-      </span>
-    </div>
-
     <!-- fixed-size outline that follows the pointer while painting weights -->
     <div id="weight-paint-brush-cursor" aria-hidden="true"></div>
-
-    <!-- build version information-->
-    <span id="build-version"></span>
   </body>
 </html>

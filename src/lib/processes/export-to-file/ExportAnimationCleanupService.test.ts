@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { AnimationClip, Bone, NumberKeyframeTrack, Object3D, QuaternionKeyframeTrack, VectorKeyframeTrack } from 'three'
 import { ExportAnimationCleanupService } from './ExportAnimationCleanupService'
+import { KeyframeReduction } from './DownloadSettings'
 
 /**
  * Builds a small rig the way exported models look: the bones hang off a root
@@ -92,5 +93,56 @@ describe('ExportAnimationCleanupService', () => {
 
     expect(track.times).toBe(original_times)
     expect(track.values).toBe(original_values)
+  })
+
+  it('resamples tracks to the requested FPS while preserving start and end times', () => {
+    const export_root = make_export_root()
+    const clip = new AnimationClip('walk', 1.0, [
+      new VectorKeyframeTrack('Hips.position', [0, 1.0], [0, 0, 0, 10, 0, 0]),
+      new QuaternionKeyframeTrack('Spine.quaternion', [0, 1.0], [0, 0, 0, 1, 0, Math.SQRT1_2, 0, Math.SQRT1_2])
+    ])
+
+    ExportAnimationCleanupService.clean_clips_for_export([clip], [export_root], {
+      fps: 30,
+      keyframe_reduction: KeyframeReduction.None
+    })
+
+    const pos_track = clip.tracks[0]
+    expect(pos_track.times.length).toBe(31)
+    expect(pos_track.times[0]).toBeCloseTo(0, 4)
+    expect(pos_track.times[pos_track.times.length - 1]).toBeCloseTo(1.0, 4)
+    // Midpoint at frame 15 (t = 0.5s) should interpolate to X = 5
+    expect(pos_track.values[15 * 3]).toBeCloseTo(5, 3)
+  })
+
+  it('reduces redundant keyframes under Uniform and Keyframes reduction modes', () => {
+    const export_root = make_export_root()
+    const times = [0, 0.1, 0.2, 0.3, 0.4, 0.5]
+    const linear_values = [
+      0, 0, 0,
+      1, 0, 0,
+      2, 0, 0,
+      3, 0, 0,
+      4, 0, 0,
+      5, 0, 0
+    ]
+
+    const uniform_clip = new AnimationClip('u', 0.5, [
+      new VectorKeyframeTrack('Hips.position', times, linear_values)
+    ])
+    ExportAnimationCleanupService.clean_clips_for_export([uniform_clip], [export_root], {
+      keyframe_reduction: KeyframeReduction.Uniform
+    })
+    expect(uniform_clip.tracks[0].times.length).toBe(4) // indices 0, 2, 4, 5
+    expect(uniform_clip.tracks[0].times[3]).toBeCloseTo(0.5, 5)
+
+    const optimal_clip = new AnimationClip('o', 0.5, [
+      new VectorKeyframeTrack('Hips.position', times, linear_values)
+    ])
+    ExportAnimationCleanupService.clean_clips_for_export([optimal_clip], [export_root], {
+      keyframe_reduction: KeyframeReduction.Keyframes
+    })
+    // Purely linear motion reduces to just start and end keyframes
+    expect(Array.from(optimal_clip.tracks[0].times)).toEqual([0, 0.5])
   })
 })
