@@ -296,8 +296,9 @@ export class MotionCombatWorkbench {
     if (meshes.length === 0) return
 
     const skeleton = meshes[0].skeleton
-    this.registry = new RigIdentityRegistry(this.project.rigs[0]?.rigId, this.host.get_skeleton_type())
-    const rigData = this.registry.register_skeleton(skeleton, meshes)
+    const savedRigData = this.project.rigs[0]
+    this.registry = new RigIdentityRegistry(savedRigData?.rigId, this.host.get_skeleton_type())
+    const rigData = this.registry.register_skeleton(skeleton, meshes, savedRigData)
 
     if (this.project.rigs.length === 0) {
       this.project.rigs = [rigData]

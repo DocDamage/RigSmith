@@ -38,38 +38,137 @@ export class RigIdentityRegistry {
     return this.rigId
   }
 
-  public register_skeleton (skeleton: Skeleton, skinnedMeshes: SkinnedMesh[] = []): RigIdentityData {
+  public register_skeleton (
+    skeleton: Skeleton,
+    skinnedMeshes: SkinnedMesh[] = [],
+    savedRigData?: RigIdentityData
+  ): RigIdentityData {
     const weightedBoneSet = this.collect_weighted_bones(skinnedMeshes)
     const boneSet = new Set<Bone>(skeleton.bones)
 
-    // Assign stable IDs first so parentBoneId lookups always succeed
-    skeleton.bones.forEach((bone, index) => {
+    const savedById = new Map<string, BoneIdentityRecord>(
+      (savedRigData?.bones ?? []).map((b) => [b.boneId, b])
+    )
+    const claimedSavedIds = new Set<string>()
+    for (const bone of skeleton.bones) {
       const existingId = typeof bone.userData?.[BONE_ID_USERDATA_KEY] === 'string'
         ? bone.userData[BONE_ID_USERDATA_KEY] as string
         : this.boneToId.get(bone)
+      if (existingId !== undefined && savedById.has(existingId)) {
+        claimedSavedIds.add(existingId)
+      }
+    }
 
-      const boneId = existingId ?? this.create_stable_bone_id(bone.name, index)
+    const resolve_saved_match = (bone: Bone): BoneIdentityRecord | undefined => {
+      if (savedRigData === undefined) return undefined
+      const parentBone = bone.parent !== null && boneSet.has(bone.parent as Bone) ? (bone.parent as Bone) : null
+      const parentName = parentBone?.name ?? null
+
+      // Pass 1: Match by exportNameMap / saved exportName / saved name (preferring matching parent name)
+      const nameMatches = savedRigData.bones.filter((rec) => {
+        if (claimedSavedIds.has(rec.boneId)) return false
+        const mappedExport = savedRigData.exportNameMap?.[rec.boneId] ?? rec.exportName ?? rec.name
+        return mappedExport === bone.name || rec.name === bone.name
+      })
+      if (nameMatches.length > 0) {
+        const withParent = nameMatches.find((rec) => {
+          const savedParent = rec.parentBoneId !== null ? savedById.get(rec.parentBoneId) : undefined
+          return (savedParent?.name ?? null) === parentName
+        })
+        return withParent ?? nameMatches[0]
+      }
+
+      // Pass 2: Topology + rest-local position fallback for bones renamed in reimported GLBs
+      const parentId = parentBone !== null ? (this.boneToId.get(parentBone) ?? null) : null
+      let bestRec: BoneIdentityRecord | undefined
+      let bestDist = 1e-3
+      for (const rec of savedRigData.bones) {
+        if (claimedSavedIds.has(rec.boneId)) continue
+        if (parentId !== null && rec.parentBoneId !== parentId) continue
+        const dx = rec.restLocalTransform.position[0] - bone.position.x
+        const dy = rec.restLocalTransform.position[1] - bone.position.y
+        const dz = rec.restLocalTransform.position[2] - bone.position.z
+        const dist = Math.hypot(dx, dy, dz)
+        if (dist < bestDist) {
+          bestDist = dist
+          bestRec = rec
+        }
+      }
+      return bestRec
+    }
+
+    // Process bones in parent-before-child order so Pass 2 can always resolve parentId
+    const orderedForRegistration = [...skeleton.bones].sort((a, b) => {
+      const depth = (node: Bone): number => {
+        let d = 0
+        let p = node.parent
+        while (p !== null && boneSet.has(p as Bone) && d < 64) {
+          d++
+          p = p.parent
+        }
+        return d
+      }
+      return depth(a) - depth(b)
+    })
+
+    // Assign stable IDs first so parentBoneId lookups always succeed
+    orderedForRegistration.forEach((bone) => {
+      const index = skeleton.bones.indexOf(bone)
+      let boneId = typeof bone.userData?.[BONE_ID_USERDATA_KEY] === 'string'
+        ? bone.userData[BONE_ID_USERDATA_KEY] as string
+        : this.boneToId.get(bone)
+
+      if (boneId === undefined) {
+        const matched = resolve_saved_match(bone)
+        if (matched !== undefined) {
+          boneId = matched.boneId
+          claimedSavedIds.add(boneId)
+          if (bone.userData?.[BONE_ROLE_USERDATA_KEY] === undefined && matched.role !== 'deforming') {
+            bone.userData[BONE_ROLE_USERDATA_KEY] = matched.role
+          }
+        } else {
+          boneId = this.create_stable_bone_id(bone.name, index)
+        }
+      }
+
       bone.userData[BONE_ID_USERDATA_KEY] = boneId
       this.boneToId.set(bone, boneId)
       this.idToBone.set(boneId, bone)
 
+      const savedExport = savedRigData?.exportNameMap?.[boneId]
       if (!this.exportNameMap.has(boneId)) {
-        this.exportNameMap.set(boneId, bone.name)
+        this.exportNameMap.set(boneId, savedExport ?? bone.name)
       }
     })
 
     // Record per-mesh skin bindings independently (preserving each mesh's joint ordering)
     this.skinBindings.clear()
     skinnedMeshes.forEach((mesh, meshIdx) => {
+      const savedSkin = savedRigData?.skins?.[meshIdx]
       const skinId = typeof mesh.userData?.m2mSkinId === 'string'
         ? mesh.userData.m2mSkinId as string
-        : `skin_${meshIdx}_${mesh.name.replace(/\s+/g, '_') || 'mesh'}`
+        : savedSkin?.skinId ?? `skin_${meshIdx}_${mesh.name.replace(/\s+/g, '_') || 'mesh'}`
       mesh.userData.m2mSkinId = skinId
 
       const jointBoneIds = mesh.skeleton.bones.map((bone, idx) => {
-        const id = this.boneToId.get(bone)
-        if (id !== undefined) {
-          return id
+        const directId = this.boneToId.get(bone)
+        if (directId !== undefined) {
+          return directId
+        }
+        const byNameOrSaved = resolve_saved_match(bone)
+        if (byNameOrSaved !== undefined) {
+          claimedSavedIds.add(byNameOrSaved.boneId)
+          bone.userData[BONE_ID_USERDATA_KEY] = byNameOrSaved.boneId
+          this.boneToId.set(bone, byNameOrSaved.boneId)
+          this.idToBone.set(byNameOrSaved.boneId, bone)
+          return byNameOrSaved.boneId
+        }
+        const existingBone = this.find_bone_by_name_or_id(bone.name)
+        if (existingBone !== undefined) {
+          const existingId = this.boneToId.get(existingBone)!
+          bone.userData[BONE_ID_USERDATA_KEY] = existingId
+          this.boneToId.set(bone, existingId)
+          return existingId
         }
         const assigned = this.create_stable_bone_id(bone.name, idx)
         bone.userData[BONE_ID_USERDATA_KEY] = assigned

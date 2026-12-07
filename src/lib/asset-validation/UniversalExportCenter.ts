@@ -43,11 +43,28 @@ export interface UniversalExportInspectionReport {
   summary: string
 }
 
+export interface FinalPackageIssue {
+  severity: 'error' | 'warning'
+  code: string
+  message: string
+  target?: string
+}
+
+export interface FinalPackageVerificationReport {
+  passed: boolean
+  preset: UniversalExportPreset
+  checkedFiles: string[]
+  glbValidations: Array<{ path: string, byteLength: number, khronosPassed: boolean, numErrors: number, numWarnings: number }>
+  issues: FinalPackageIssue[]
+  summary: string
+}
+
 export interface ValidatedExportExecutionResult {
   executed: boolean
   blocked: boolean
   preset: UniversalExportPreset
   report: UniversalExportInspectionReport
+  packageVerification?: FinalPackageVerificationReport
   reason: string
   bytes?: Uint8Array
   filename?: string
@@ -278,15 +295,30 @@ export class UniversalExportCenter {
 
     if (options.preset === 'm2m-project') {
       const bytes = await ProjectArchive.pack(options.project, blobs)
+      const packageVerification = await this.verify_exported_package({
+        preset: 'm2m-project',
+        packageBytes: bytes
+      })
+      if (!packageVerification.passed) {
+        return {
+          executed: false,
+          blocked: true,
+          preset: options.preset,
+          report,
+          packageVerification,
+          reason: `Final package verification failed: ${packageVerification.summary}`
+        }
+      }
       return {
         executed: true,
         blocked: false,
         preset: options.preset,
         report,
+        packageVerification,
         bytes,
         filename: `${safeName}.m2m.zip`,
         mimeType: 'application/zip',
-        reason: `Validated and packed .m2m.zip (${bytes.byteLength} bytes, score=${report.readinessScore}/100).`
+        reason: `Validated, packed, and verified .m2m.zip (${bytes.byteLength} bytes, ${packageVerification.glbValidations.length} GLB(s) verified).`
       }
     }
 
@@ -294,15 +326,241 @@ export class UniversalExportCenter {
       recordedInputs: options.recordedInputs ?? [],
       assetBlobs: blobs
     })
+    const packageVerification = await this.verify_exported_package({
+      preset: 'standalone-player',
+      packageBytes: bytes
+    })
+    if (!packageVerification.passed) {
+      return {
+        executed: false,
+        blocked: true,
+        preset: options.preset,
+        report,
+        packageVerification,
+        reason: `Final package verification failed: ${packageVerification.summary}`
+      }
+    }
     return {
       executed: true,
       blocked: false,
       preset: options.preset,
       report,
+      packageVerification,
       bytes,
       filename: `${safeName}_player.zip`,
       mimeType: 'application/zip',
-      reason: `Validated and packaged standalone web player (${bytes.byteLength} bytes, score=${report.readinessScore}/100).`
+      reason: `Validated, packaged, and verified standalone web player (${bytes.byteLength} bytes, ${packageVerification.glbValidations.length} GLB(s) verified).`
+    }
+  }
+
+  /**
+   * Post-packaging verification pass: inspects the actual generated ZIP archive,
+   * required runtime/manifest files, cross-references inside the packaged project,
+   * and GLB binary + Khronos glTF-Validator validity for every packaged GLB asset.
+   */
+  public static async verify_exported_package (options: {
+    preset: 'm2m-project' | 'standalone-player' | 'glb-standard'
+    packageBytes: Uint8Array
+  }): Promise<FinalPackageVerificationReport> {
+    const issues: FinalPackageIssue[] = []
+    const checkedFiles: string[] = []
+    const glbValidations: FinalPackageVerificationReport['glbValidations'] = []
+
+    const verify_glb_blob = async (path: string, glbBytes: Uint8Array): Promise<void> => {
+      if (glbBytes.byteLength < 12) {
+        issues.push({
+          severity: 'error',
+          code: 'TRUNCATED_GLB',
+          message: `GLB asset "${path}" is truncated (${glbBytes.byteLength} bytes).`,
+          target: path
+        })
+        glbValidations.push({ path, byteLength: glbBytes.byteLength, khronosPassed: false, numErrors: 1, numWarnings: 0 })
+        return
+      }
+      const view = new DataView(glbBytes.buffer, glbBytes.byteOffset, glbBytes.byteLength)
+      const magic = view.getUint32(0, true)
+      const version = view.getUint32(4, true)
+      const declaredLen = view.getUint32(8, true)
+      if (magic !== 0x46546C67 || version !== 2 || declaredLen !== glbBytes.byteLength) {
+        issues.push({
+          severity: 'error',
+          code: 'INVALID_GLB_HEADER',
+          message: `GLB asset "${path}" has invalid header (magic=0x${magic.toString(16)}, version=${version}, declared=${declaredLen}, actual=${glbBytes.byteLength}).`,
+          target: path
+        })
+        glbValidations.push({ path, byteLength: glbBytes.byteLength, khronosPassed: false, numErrors: 1, numWarnings: 0 })
+        return
+      }
+      const khronos = await AssetValidator.validate_glb_bytes(glbBytes)
+      glbValidations.push({
+        path,
+        byteLength: glbBytes.byteLength,
+        khronosPassed: khronos.passed,
+        numErrors: khronos.numErrors,
+        numWarnings: khronos.numWarnings
+      })
+      if (!khronos.passed) {
+        const firstErr = khronos.messages.find((m) => m.severity === 0)?.message ?? 'Khronos validation failed'
+        issues.push({
+          severity: 'error',
+          code: 'KHRONOS_GLB_VALIDATION_FAILED',
+          message: `Packaged GLB "${path}" failed Khronos glTF-Validator: ${firstErr}`,
+          target: path
+        })
+      }
+    }
+
+    if (options.preset === 'glb-standard') {
+      checkedFiles.push('export.glb')
+      await verify_glb_blob('export.glb', options.packageBytes)
+      const passed = !issues.some((i) => i.severity === 'error')
+      return {
+        passed,
+        preset: options.preset,
+        checkedFiles,
+        glbValidations,
+        issues,
+        summary: passed ? 'GLB binary verified.' : issues.map((i) => i.message).join(' ')
+      }
+    }
+
+    let project: MotionProject
+    let assetBlobs: Map<string, Uint8Array>
+
+    try {
+      if (options.preset === 'm2m-project') {
+        const unpacked = await ProjectArchive.unpack(options.packageBytes)
+        project = unpacked.project
+        assetBlobs = unpacked.assets
+        checkedFiles.push('manifest.json')
+      } else {
+        const loaded = await PortablePlayerPackager.load_package(options.packageBytes)
+        project = loaded.project
+        assetBlobs = loaded.assets
+        checkedFiles.push('runtime-config.json', 'project.m2m.json', 'index.html', 'player-runtime.js')
+        if (!loaded.playerRuntimeScript || loaded.playerRuntimeScript.trim().length < 50) {
+          issues.push({
+            severity: 'error',
+            code: 'MISSING_PLAYER_RUNTIME',
+            message: 'Standalone player ZIP is missing or has an empty player-runtime.js bundle.',
+            target: 'player-runtime.js'
+          })
+        }
+        if (!loaded.indexHtml || !loaded.indexHtml.includes('player-runtime.js')) {
+          issues.push({
+            severity: 'error',
+            code: 'INVALID_PLAYER_INDEX',
+            message: 'Standalone player index.html does not reference player-runtime.js.',
+            target: 'index.html'
+          })
+        }
+      }
+    } catch (err) {
+      issues.push({
+        severity: 'error',
+        code: 'CORRUPT_EXPORT_ARCHIVE',
+        message: `Failed to unpack ${options.preset} ZIP: ${err instanceof Error ? err.message : String(err)}`
+      })
+      return {
+        passed: false,
+        preset: options.preset,
+        checkedFiles,
+        glbValidations,
+        issues,
+        summary: issues[0].message
+      }
+    }
+
+    // Check every declared asset exists inside the ZIP & verify GLB bytes
+    for (const asset of project.assets) {
+      checkedFiles.push(`assets/${asset.path}`)
+      const blob = assetBlobs.get(asset.path)
+      if (blob === undefined || blob.byteLength === 0) {
+        issues.push({
+          severity: 'error',
+          code: 'MISSING_PACKAGED_ASSET',
+          message: `Declared asset "${asset.path}" (${asset.assetId}) is missing or empty inside the ZIP.`,
+          target: asset.path
+        })
+        continue
+      }
+      if (asset.format === 'glb' || asset.path.toLowerCase().endsWith('.glb')) {
+        await verify_glb_blob(asset.path, blob)
+      }
+    }
+
+    // Verify all GLBs present in assets folder even if not declared on project.assets
+    for (const [path, blob] of assetBlobs.entries()) {
+      if (path.toLowerCase().endsWith('.glb') && !glbValidations.some((g) => g.path === path)) {
+        checkedFiles.push(`assets/${path}`)
+        await verify_glb_blob(path, blob)
+      }
+    }
+
+    // Verify internal cross-references inside the packaged MotionProject
+    const rigIds = new Set(project.rigs.map((r) => r.rigId))
+    const boneIds = new Set(project.rigs.flatMap((r) => r.bones.map((b) => b.boneId)))
+    const combatIds = new Set(project.combatProfiles.map((c) => c.profileId))
+
+    for (const asset of project.assets) {
+      if (asset.rigId !== undefined && rigIds.size > 0 && !rigIds.has(asset.rigId)) {
+        issues.push({
+          severity: 'error',
+          code: 'UNRESOLVED_ASSET_RIG_REF',
+          message: `Asset "${asset.path}" references missing rigId "${asset.rigId}".`,
+          target: asset.assetId
+        })
+      }
+    }
+    for (const rp of project.rigProfiles) {
+      if (boneIds.size > 0) {
+        for (const limb of rp.supportLimbs) {
+          for (const bId of limb.orderedBoneIds) {
+            if (!boneIds.has(bId)) {
+              issues.push({
+                severity: 'error',
+                code: 'UNRESOLVED_LIMB_BONE_REF',
+                message: `Support limb "${limb.label}" references missing boneId "${bId}" in packaged project.`,
+                target: limb.limbId
+              })
+            }
+          }
+        }
+      }
+    }
+    for (const att of project.attachments) {
+      if (boneIds.size > 0 && !boneIds.has(att.parentBoneId)) {
+        issues.push({
+          severity: 'error',
+          code: 'UNRESOLVED_ATTACHMENT_BONE_REF',
+          message: `Attachment "${att.label}" references missing parentBoneId "${att.parentBoneId}".`,
+          target: att.anchorId
+        })
+      }
+    }
+    for (const scn of project.scenarios) {
+      for (const act of scn.actors) {
+        if (combatIds.size > 0 && !combatIds.has(act.combatProfileId)) {
+          issues.push({
+            severity: 'error',
+            code: 'UNRESOLVED_ACTOR_COMBAT_REF',
+            message: `Scenario actor "${act.actorId}" references missing combatProfileId "${act.combatProfileId}".`,
+            target: act.actorId
+          })
+        }
+      }
+    }
+
+    const passed = !issues.some((i) => i.severity === 'error')
+    return {
+      passed,
+      preset: options.preset,
+      checkedFiles,
+      glbValidations,
+      issues,
+      summary: passed
+        ? `Verified ${checkedFiles.length} packaged file(s) and ${glbValidations.length} GLB(s) cleanly.`
+        : issues.map((i) => i.message).join(' ')
     }
   }
 }
