@@ -42,8 +42,28 @@ export interface BoneIdentityRecord {
   exportName?: string
 }
 
+/** Rest-pose shape of a skinned mesh in its own space; separates meshes that share topology but not geometry. */
+export interface SkinGeometrySignature {
+  vertexCount: number
+  centroid: [number, number, number]
+  min: [number, number, number]
+  max: [number, number, number]
+  /** Root-mean-square distance from the centroid along each axis. */
+  spread: [number, number, number]
+}
+
+/** How a mesh was bound; separates otherwise identical meshes bound at different poses. */
+export interface SkinBindSignature {
+  /** The mesh's bind matrix (column-major). */
+  bindMatrix: number[]
+  /** Element-wise mean of the joints' inverse bind matrices, so joint order does not matter. */
+  meanInverseBind: number[]
+}
+
 export interface SkinBindingIdentityRecord {
   meshTopology?: string
+  meshGeometry?: SkinGeometrySignature
+  bindSignature?: SkinBindSignature
   skinId: string
   meshName: string
   jointBoneIds: string[]

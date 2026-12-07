@@ -11,11 +11,13 @@ import {
   QuaternionKeyframeTrack,
   Scene,
   Skeleton,
-  SkinnedMesh
+  SkinnedMesh,
+  Vector3
 } from 'three'
 import { PortablePlayerPackager } from '../project/PortablePlayerPackager.ts'
 import { MotionCombatWorkbench } from './MotionCombatWorkbench.ts'
 import { ExportHierarchyService } from '../processes/export-to-file/ExportHierarchyService.ts'
+import { type MotionProject } from '../project/ProjectSchema.ts'
 
 function create_workbench_fixture () {
   const scene = new Scene()
@@ -177,11 +179,139 @@ describe('MotionCombatWorkbench integration fixes', () => {
     expect(owners(reopened.get_project())).toEqual({ slash: heroId, flap: dragonId, walk: dragonId })
   })
 
+  it('shows what depends on each disputed wing identity and re-verifies references after reconciliation', () => {
+    /** Mirrored wing roots that share a position and differ only by rotation, the hardest case to tell apart. */
+    const winged = (leftName: string, rightName: string): { mesh: SkinnedMesh, left: Bone, right: Bone } => {
+      const root = new Bone(); root.name = 'root'
+      const spine = new Bone(); spine.name = 'spine'; spine.position.set(0, 1, 0); root.add(spine)
+      const left = new Bone(); left.name = leftName; left.position.set(0, 0.2, -0.1)
+      left.quaternion.setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2)
+      const right = new Bone(); right.name = rightName; right.position.set(0, 0.2, -0.1)
+      right.quaternion.setFromAxisAngle(new Vector3(0, 0, 1), -Math.PI / 2)
+      spine.add(left, right)
+      root.updateMatrixWorld(true)
+      const geometry = new BufferGeometry()
+      geometry.setAttribute('position', new Float32BufferAttribute([0, 1, 0, 0.5, 1.2, 0, -0.5, 1.2, 0], 3))
+      geometry.setAttribute('skinIndex', new Float32BufferAttribute([1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0], 4))
+      geometry.setAttribute('skinWeight', new Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4))
+      const mesh = new SkinnedMesh(geometry, new MeshBasicMaterial())
+      mesh.name = 'Dragon'
+      mesh.bind(new Skeleton([root, spine, left, right]))
+      return { mesh, left, right }
+    }
+    const flap = new AnimationClip('FlapRight', 0.5, [
+      new QuaternionKeyframeTrack('wing_root_r.quaternion', [0, 0.5], [0, 0, 0, 1, 0, 0, 0, 1])
+    ])
+    const open = (mesh: SkinnedMesh): MotionCombatWorkbench => {
+      const wb = new MotionCombatWorkbench({
+        get_scene: () => new Scene(),
+        get_active_skinned_meshes: () => [mesh],
+        get_active_clips: () => new Map([['flap', flap]]),
+        get_current_clip_id: () => 'flap',
+        get_skeleton_type: () => 'custom'
+      })
+      wb.mount()
+      return wb
+    }
+
+    // Author the saved project against the original names.
+    document.body.innerHTML = ''
+    const original = winged('wing_root_l', 'wing_root_r')
+    const author = open(original.mesh)
+    author.sync_from_host()
+    const saved: MotionProject = structuredClone(author.get_project())
+    const rigId = saved.rigs[0].rigId
+    const idOf = (name: string): string => saved.rigs[0].bones.find((bone) => bone.name === name)!.boneId
+    const [leftId, rightId] = [idOf('wing_root_l'), idOf('wing_root_r')]
+    const wing = (side: 'left' | 'right', boneId: string): NonNullable<MotionProject['wingProfiles']>[number] => ({
+      rigId, wingId: `wing_${side}`, side, shoulderBoneId: boneId, elbowBoneId: null, wristBoneId: null, digitBoneIds: [],
+      wingSpanMeters: 2, flapFrequencyHz: 1, strokeAmplitudeRad: 0.4, upstrokeFoldRatio: 0.5, fingerSpreadAmount: 0,
+      membraneTension: 0.5, tipFollowThroughLag: 0, bodyBobMeters: 0, flightMode: 'flap'
+    })
+    saved.wingProfiles = [wing('left', leftId), wing('right', rightId)]
+    saved.attachments.push({
+      rigId, anchorId: 'anc_right_wing', label: 'Right wing socket', parentAssetId: null, parentBoneId: rightId,
+      localTransform: { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] },
+      semanticRole: 'custom', exportBoneName: 'wing_root_r', space: 'bone-local', units: 'meters'
+    })
+
+    // An exporter renamed both wing roots, so only rotation separates them.
+    const reimport = (): { wb: MotionCombatWorkbench, left: Bone, right: Bone } => {
+      document.body.innerHTML = ''
+      const character = winged('Bone.001', 'Bone.002')
+      const wb = open(character.mesh)
+      wb.set_project(structuredClone(saved))
+      return { wb, left: character.left, right: character.right }
+    }
+    const rowFor = (boneName: string): HTMLElement => Array.from(document.querySelectorAll<HTMLElement>('#wb-identity-review .m2m-wb-row'))
+      .find((row) => row.querySelector('label')!.textContent!.includes(boneName))!
+    const choose = (boneName: string, value: string): HTMLElement => {
+      const row = rowFor(boneName)
+      const select = row.querySelector('select')!
+      select.value = value
+      select.dispatchEvent(new Event('change'))
+      return document.getElementById(select.getAttribute('aria-describedby')!)!
+    }
+    const apply = (boneName: string): void => { rowFor(boneName).querySelector('button')!.click() }
+
+    const { wb } = reimport()
+    expect(document.querySelectorAll('#wb-identity-review .m2m-wb-row')).toHaveLength(2)
+    const options = Array.from(rowFor('Bone.002').querySelectorAll('option'), (option) => option.textContent)
+    // Skin binding + attachment + wing + clip on the right; skin binding + wing on the left.
+    expect(options.find((text) => text!.includes(rightId))).toContain('4 dependents')
+    expect(options.find((text) => text!.includes(leftId))).toContain('2 dependents')
+    const overview = document.getElementById(rowFor('Bone.002').querySelector('select')!.getAttribute('aria-describedby')!)!
+    expect(overview.textContent).toContain(
+      `"wing_root_r" (${rightId}): Skin bindings: 1 · Attachments: 1 · Wings & secondary chains: 1 · Animations: 1`)
+    expect(overview.textContent).toContain(`"wing_root_l" (${leftId}): Skin bindings: 1 · Wings & secondary chains: 1`)
+
+    const keeps = choose('Bone.002', rightId)
+    expect(keeps.textContent).toContain('Attachment "Right wing socket"')
+    expect(keeps.textContent).toContain('Wing "wing_right" (right)')
+    expect(keeps.textContent).toContain('Clip "FlapRight"')
+    const consequence = choose('Bone.002', 'new')
+    expect(consequence.dataset.consequence).toBe('orphans')
+    expect(consequence.textContent).toContain('will no longer resolve')
+    expect(consequence.textContent).toContain('Attachment "Right wing socket"')
+    expect(consequence.textContent).not.toContain('Skin bindings')
+
+    // Keep the right wing as new, then link the left one: the right wing's records now dangle.
+    apply('Bone.002')
+    expect(document.querySelectorAll('#wb-identity-review .m2m-wb-row')).toHaveLength(1)
+    choose('Bone.001', leftId)
+    apply('Bone.001')
+    expect(document.querySelector('#wb-identity-review')).toBeNull()
+    const log = document.querySelector('.m2m-wb-log')!.textContent!
+    expect(log).toContain('no longer resolve')
+    expect(log).toContain(`Wing "wing_right" (right) → ${rightId}`)
+    const warning = document.querySelector('#wb-dangling-refs')!
+    expect(warning.textContent).toContain(`Attachment "Right wing socket" → ${rightId}`)
+    expect(warning.textContent).not.toContain(leftId)
+    expect(wb.get_project().rigs[0].bones.some((bone) => bone.boneId === rightId)).toBe(false)
+
+    // Linking both wings to their saved identities keeps every reference resolving.
+    const second = reimport()
+    choose('Bone.001', leftId)
+    apply('Bone.001')
+    if (document.querySelector('#wb-identity-review') !== null) {
+      choose('Bone.002', rightId)
+      apply('Bone.002')
+    }
+    expect(document.querySelector('#wb-identity-review')).toBeNull()
+    expect(document.querySelector('.m2m-wb-log')!.textContent).toMatch(/Re-verified \d+ bone reference\(s\): all resolve\./)
+    expect(document.querySelector('#wb-dangling-refs')).toBeNull()
+    const reconciled = second.wb.get_project()
+    expect(reconciled.wingProfiles!.map((entry) => entry.shoulderBoneId)).toEqual([leftId, rightId])
+    expect(reconciled.rigs[0].bones.find((bone) => bone.boneId === rightId)?.name).toBe('Bone.002')
+  })
+
   it('supports editable tail params, equipped weapon inspection, baked export, contact propagation to test mode, and GLB asset packaging', async () => {
     document.body.innerHTML = ''
     const { wb, exportBakedSpy, buildGlbSpy } = create_workbench_fixture()
     wb.mount()
     document.querySelector<HTMLButtonElement>('#m2m-workbench-toggle')?.click()
+    // A freshly registered character has no dangling bone references to warn about.
+    expect(document.querySelector('#wb-dangling-refs')).toBeNull()
 
     // 1. Editable tail creation + resample + delete
     const segInput = document.querySelector<HTMLInputElement>('#wb-tail-segs')!

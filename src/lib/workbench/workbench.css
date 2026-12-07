@@ -256,3 +256,31 @@
   background: rgba(239, 68, 68, 0.22);
   color: #fca5a5;
 }
+
+.m2m-wb-identity-deps {
+  margin: 0 0 4px;
+  padding: 4px 8px;
+  border-left: 2px solid rgba(148, 163, 184, 0.35);
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.m2m-wb-identity-deps[data-consequence='orphans'] {
+  border-left-color: rgba(245, 158, 11, 0.7);
+}
+
+.m2m-wb-identity-deps p,
+.m2m-wb-warning p {
+  margin: 0;
+}
+
+.m2m-wb-identity-deps ul,
+.m2m-wb-warning ul {
+  margin: 2px 0 4px;
+  padding-left: 16px;
+}
+
+.m2m-wb-card.m2m-wb-warning {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(69, 10, 10, 0.35);
+}

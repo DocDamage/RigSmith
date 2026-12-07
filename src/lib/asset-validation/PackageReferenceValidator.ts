@@ -2,6 +2,7 @@ import { type MotionProject, type ReplayInputFrame } from '../project/ProjectSch
 import {
   attachment_rig_id, clip_rig_id, matching_animation_assets, resolve_character_asset, resolve_rig_owner, secondary_rig_id
 } from '../project/ProjectRigReferences.ts'
+import { collect_bone_references } from '../rigging/BoneReferenceIndex.ts'
 import { type FinalPackageIssue } from './UniversalExportCenter.ts'
 
 interface GlbNode {
@@ -104,7 +105,6 @@ export function verify_package_references (options: {
     index(chainsFor(rig.rigId), (chain) => chain.chainId, rig.rigId)
     index(clipsFor(rig.rigId), (clip) => clip.clipId, rig.rigId)
     for (const bone of rig.bones) {
-      if (bone.parentBoneId !== null) checkBone(rig.rigId, bone.parentBoneId, bone.boneId)
       const visited = new Set([bone.boneId])
       let parentId = bone.parentBoneId
       while (parentId !== null) {
@@ -116,9 +116,7 @@ export function verify_package_references (options: {
         parentId = bones.get(rig.rigId)?.get(parentId)?.parentBoneId ?? null
       }
     }
-    for (const id of Object.keys(rig.exportNameMap)) checkBone(rig.rigId, id, rig.rigId)
     for (const skin of rig.skins) {
-      for (const id of skin.jointBoneIds) checkBone(rig.rigId, id, skin.skinId)
       if (skin.inverseBindMatricesCount !== skin.jointBoneIds.length || new Set(skin.jointBoneIds).size !== skin.jointBoneIds.length) {
         error('INVALID_SKIN_BINDING', skin.skinId, 'Joints and inverse bind matrices must correspond one-to-one.')
       }
@@ -152,7 +150,6 @@ export function verify_package_references (options: {
   }
   for (const [rigId, entries] of anchors) {
     for (const entry of entries) {
-      checkBone(rigId, entry.parentBoneId, entry.anchorId, 'UNRESOLVED_ATTACHMENT_BONE_REF')
       if (entry.parentAssetId !== null) {
         const parent = assets.get(entry.parentAssetId)
         if (parent === undefined || (parent.rigId !== undefined && parent.rigId !== rigId)) {
@@ -163,19 +160,7 @@ export function verify_package_references (options: {
     }
   }
   for (const [rigId, profiles] of secondary) {
-    for (const profile of profiles) {
-      checkRig(rigId, profile.profileId)
-      for (const chain of profile.chains) {
-        for (const id of [...chain.boneIds, ...chain.colliders.map((collider) => collider.boneId)]) checkBone(rigId, id, chain.chainId)
-        if (chain.terminalBoneId !== null) checkBone(rigId, chain.terminalBoneId, chain.chainId)
-      }
-    }
-  }
-  for (const wing of project.wingProfiles ?? []) {
-    const rigId = resolve_rig_owner(project, wing.rigId)
-    for (const id of [wing.shoulderBoneId, wing.elbowBoneId, wing.wristBoneId, ...wing.digitBoneIds.flat()]) {
-      if (id !== null) checkBone(rigId, id, wing.wingId)
-    }
+    for (const profile of profiles) checkRig(rigId, profile.profileId)
   }
   for (const tail of project.tailConfigs ?? []) {
     const rigId = resolve_rig_owner(project, tail.rigId, project.rigProfiles.filter((profile) =>
@@ -184,31 +169,10 @@ export function verify_package_references (options: {
       error('UNRESOLVED_TAIL_CHAIN', tail.chainId, `Tail chain is missing from rig "${rigId ?? '(unspecified)'}".`)
     }
   }
-  for (const report of project.anatomyReports ?? []) {
-    const ids = [
-      report.rootBoneId, report.pelvisBoneId, ...report.proposedAttachmentBoneIds,
-      ...report.chains.flatMap((chain) => chain.boneIds),
-      ...report.ambiguousJoints.map((joint) => joint.boneId),
-      ...report.meshStats.map((stats) => stats.boneId),
-      ...report.proposedProfile.supportLimbs.flatMap((limb) => limb.orderedBoneIds),
-      ...report.proposedSecondaryChains.flatMap((chain) => [
-        ...chain.boneIds, ...(chain.terminalBoneId === null ? [] : [chain.terminalBoneId]),
-        ...chain.colliders.map((collider) => collider.boneId)
-      ]),
-      ...report.proposedWings.flatMap((wing) => [...wing.mainChainBoneIds, ...wing.digitChainsBoneIds.flat()])
-    ]
-    for (const id of new Set(ids)) checkBone(report.rigId, id, report.reportId)
-  }
   for (const profile of project.rigProfiles) {
     const { rigId, profileId } = profile
     checkRig(rigId, profileId)
-    for (const id of [profile.rootBoneId, profile.pelvisBoneId]) checkBone(rigId, id, profileId)
     index(profile.supportLimbs, (limb) => limb.limbId, profileId)
-    for (const limb of profile.supportLimbs) {
-      for (const id of [...limb.orderedBoneIds, ...limb.jointLimits.map((limit) => limit.boneId)]) {
-        checkBone(rigId, id, limb.limbId, 'UNRESOLVED_LIMB_BONE_REF')
-      }
-    }
     for (const id of profile.attachmentAnchorIds) checkAnchor(rigId, id, profileId)
     for (const id of profile.secondaryChainIds) {
       if (!chainsFor(rigId).some((chain) => chain.chainId === id)) error('UNRESOLVED_SECONDARY_CHAIN', profileId, `Chain "${id}" is missing from rig "${rigId}".`)
@@ -244,14 +208,11 @@ export function verify_package_references (options: {
     index(stack.layers, (layer) => layer.layerId, stack.stackId)
     for (const layer of stack.layers) {
       if (layer.sourceClipId !== null) checkClip(rigId, layer.sourceClipId, layer.layerId)
-      for (const boneId of [...layer.boneMask.boneIds, ...layer.keyframes.map((key) => key.boneId)]) checkBone(rigId, boneId, layer.layerId)
     }
   }
-  for (const bake of project.bakes) {
-    const rigId = clipOwner(bake.clipId, bake.rigId)
-    checkClip(rigId, bake.clipId, bake.bakeId)
-    for (const id of bake.bakedBoneIds) checkBone(rigId, id, bake.bakeId)
-  }
+  for (const bake of project.bakes) checkClip(clipOwner(bake.clipId, bake.rigId), bake.clipId, bake.bakeId)
+  // Every persistent bone-ID reference, enumerated once and shared with the identity review UI.
+  for (const ref of collect_bone_references(project)) checkBone(ref.rigId, ref.boneId, ref.ownerId, ref.code)
   for (const recipe of project.recipes) {
     for (const id of recipe.selectedModelIds) {
       if (assets.get(id)?.kind !== 'character' && !rigs.has(id)) error('UNRESOLVED_RECIPE_MODEL', recipe.recipeId, `Model "${id}" is missing.`)
@@ -272,7 +233,6 @@ export function verify_package_references (options: {
       checkAnchor(rigId, trace.startAnchorId, trace.traceId)
       checkAnchor(rigId, trace.endAnchorId, trace.traceId)
     }
-    for (const hurtbox of profile.hurtboxes) checkBone(rigId, hurtbox.boneId, hurtbox.hurtboxId)
     for (const action of profile.actions) {
       checkClip(rigId, action.clipId, action.actionId)
       if (action.reactionClipId !== undefined) {

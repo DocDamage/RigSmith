@@ -3,6 +3,8 @@ import {
   type BoneIdentityRecord,
   type RigIdentityData,
   type SkinBindingIdentityRecord,
+  type SkinBindSignature,
+  type SkinGeometrySignature,
   type TransformData
 } from '../project/ProjectSchema.ts'
 
@@ -15,6 +17,55 @@ function read_bone_transform (bone: Bone): TransformData {
     rotation: [bone.quaternion.x, bone.quaternion.y, bone.quaternion.z, bone.quaternion.w],
     scale: [bone.scale.x, bone.scale.y, bone.scale.z]
   }
+}
+
+type Vec3 = [number, number, number]
+
+export function measure_skin_geometry (mesh: SkinnedMesh): SkinGeometrySignature | undefined {
+  const position = mesh.geometry.getAttribute('position')
+  if (position === undefined || position.count === 0) return undefined
+  const read = (i: number): Vec3 => [position.getX(i), position.getY(i), position.getZ(i)]
+  const sum: Vec3 = [0, 0, 0]
+  const min: Vec3 = [Infinity, Infinity, Infinity]
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity]
+  for (let i = 0; i < position.count; i++) {
+    read(i).forEach((value, axis) => {
+      sum[axis] += value
+      min[axis] = Math.min(min[axis], value)
+      max[axis] = Math.max(max[axis], value)
+    })
+  }
+  const centroid = sum.map((value) => value / position.count) as Vec3
+  const squares: Vec3 = [0, 0, 0]
+  for (let i = 0; i < position.count; i++) read(i).forEach((value, axis) => { squares[axis] += (value - centroid[axis]) ** 2 })
+  return { vertexCount: position.count, centroid, min, max, spread: squares.map((value) => Math.sqrt(value / position.count)) as Vec3 }
+}
+
+export function measure_skin_bind (mesh: SkinnedMesh): SkinBindSignature {
+  const inverses = mesh.skeleton.boneInverses
+  const meanInverseBind = new Array<number>(16).fill(0)
+  for (const matrix of inverses) matrix.elements.forEach((value, i) => { meanInverseBind[i] += value / inverses.length })
+  return { bindMatrix: Array.from(mesh.bindMatrix.elements), meanInverseBind }
+}
+
+type Evidence = 'match' | 'mismatch' | 'unknown'
+
+/** Tolerant to float32 round trips, but not to a clothing layer offset by a millimetre. */
+function compare_geometry (a: SkinGeometrySignature | undefined, b: SkinGeometrySignature | undefined): Evidence {
+  if (a === undefined || b === undefined) return 'unknown'
+  if (a.vertexCount !== b.vertexCount) return 'mismatch'
+  const tolerance = 1e-5 * Math.max(Math.hypot(...a.max.map((value, axis) => value - a.min[axis])), 1e-3)
+  const fields = ['centroid', 'min', 'max', 'spread'] as const
+  return fields.every((field) => a[field].every((value, axis) => Math.abs(value - b[field][axis]) <= tolerance))
+    ? 'match'
+    : 'mismatch'
+}
+
+function compare_bind (a: SkinBindSignature | undefined, b: SkinBindSignature | undefined): Evidence {
+  if (a === undefined || b === undefined) return 'unknown'
+  const close = (x: number[], y: number[]): boolean =>
+    x.length === y.length && x.every((value, i) => Math.abs(value - y[i]) <= 1e-5 * Math.max(1, Math.abs(value)))
+  return close(a.bindMatrix, b.bindMatrix) && close(a.meanInverseBind, b.meanInverseBind) ? 'match' : 'mismatch'
 }
 
 export function collect_skin_bones (meshes: SkinnedMesh[]): Set<Bone> {
@@ -301,6 +352,14 @@ export class RigIdentityRegistry {
     return true
   }
 
+  /**
+   * Gives each skinned mesh a persistent skin ID. A saved skin is a candidate only when it binds the
+   * same joints and the mesh carries real evidence of being it: its name, its geometry, or its
+   * topology when the saved geometry does not contradict that. Clothing cut from one base mesh shares
+   * topology, so geometry outranks a name and bind transforms separate otherwise identical meshes.
+   * Geometry and bind mismatches never reject a name match on their own, since load-time cleanup can
+   * rescale every mesh of a model at once.
+   */
   private register_skins (meshes: SkinnedMesh[], saved: SkinBindingIdentityRecord[], persist: boolean): void {
     this.skinBindings.clear()
     const reserved = new Set(saved.map((skin) => skin.skinId))
@@ -314,24 +373,39 @@ export class RigIdentityRegistry {
         for (let i = 0; i < index.count; i++) topologyHash = Math.imul(topologyHash ^ index.getX(i), 0x01000193)
       }
       const meshTopology = position === undefined ? undefined : `${position.count}:${index?.count ?? 0}:${topologyHash >>> 0}`
-      return { mesh, jointBoneIds, meshTopology, existingId: mesh.userData.m2mSkinId as string | undefined }
+      return {
+        mesh,
+        jointBoneIds,
+        meshTopology,
+        meshGeometry: measure_skin_geometry(mesh),
+        bindSignature: measure_skin_bind(mesh),
+        existingId: mesh.userData.m2mSkinId as string | undefined
+      }
     })
     const exact = new Set(bindings.flatMap(({ existingId }) => typeof existingId === 'string' ? [existingId] : []))
-    const matches = bindings.map(({ mesh, jointBoneIds, meshTopology }) => {
+    const matches = bindings.map(({ mesh, jointBoneIds, meshTopology, meshGeometry, bindSignature }) => {
       const joints = new Set(jointBoneIds)
       return saved.filter((skin) => !exact.has(skin.skinId) &&
         skin.jointBoneIds.length === jointBoneIds.length &&
-        skin.jointBoneIds.every((id) => joints.has(id)) &&
-        (skin.meshName === mesh.name || (meshTopology !== undefined && skin.meshTopology === meshTopology)))
-        .map((skin) => ({ skin, score: Number(skin.meshName === mesh.name) * 2 + Number(meshTopology !== undefined && skin.meshTopology === meshTopology) }))
+        skin.jointBoneIds.every((id) => joints.has(id)))
+        .flatMap((skin) => {
+          const name = mesh.name !== '' && skin.meshName === mesh.name
+          const topology = meshTopology !== undefined && skin.meshTopology === meshTopology
+          const geometry = compare_geometry(meshGeometry, skin.meshGeometry)
+          const bind = compare_bind(bindSignature, skin.bindSignature)
+          if (!name && geometry !== 'match' && !(topology && geometry === 'unknown')) return []
+          const score = 2 * Number(name) + Number(topology) + 3 * Number(geometry === 'match') +
+            (bind === 'match' ? 2 : bind === 'mismatch' ? -2 : 0)
+          return [{ skin, score }]
+        })
         .sort((a, b) => b.score - a.score)
     })
-    bindings.forEach(({ mesh, jointBoneIds, meshTopology, existingId }, index) => {
+    bindings.forEach(({ mesh, jointBoneIds, meshTopology, meshGeometry, bindSignature, existingId }, index) => {
       const best = matches[index][0]
       let skinId = typeof existingId === 'string' && bindings.filter((entry) => entry.existingId === existingId).length === 1
         ? existingId
         : undefined
-      if (skinId === undefined && best !== undefined && best.score > (matches[index][1]?.score ?? 0) &&
+      if (skinId === undefined && best !== undefined && best.score > (matches[index][1]?.score ?? -Infinity) &&
         !matches.some((options, i) => i !== index && options.some((candidate) =>
           candidate.skin.skinId === best.skin.skinId && candidate.score >= best.score))) {
         skinId = best.skin.skinId
@@ -348,6 +422,8 @@ export class RigIdentityRegistry {
         skinId,
         meshName: mesh.name,
         meshTopology,
+        meshGeometry,
+        bindSignature,
         jointBoneIds,
         inverseBindMatricesCount: mesh.skeleton.boneInverses.length
       })
