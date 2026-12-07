@@ -122,6 +122,61 @@ describe('MotionCombatWorkbench integration fixes', () => {
     expect(wb.get_project().rigs.find((rig) => rig.rigId === dragonId)?.bones.some((bone) => bone.name === 'wing_r')).toBe(true)
   })
 
+  it('binds shared host clips to exactly one character and never lets same-named skeletons trade them', async () => {
+    document.body.innerHTML = ''
+    const hero = create_workbench_fixture()
+    const dragon = create_workbench_fixture()
+    hero.skinnedMesh.name = 'Hero'
+    dragon.skinnedMesh.name = 'Dragon'
+    dragon.handR.name = 'wing_r'
+    const track = (bone: string): QuaternionKeyframeTrack =>
+      new QuaternionKeyframeTrack(`${bone}.quaternion`, [0, 0.5], [0, 0, 0, 1, 0, 0, 0, 1])
+    const hostClips = new Map<string, AnimationClip>([
+      ['walk', new AnimationClip('Walk', 0.5, [track('pelvis'), track('thigh_l')])], // names both skeletons share
+      ['slash', new AnimationClip('Slash', 0.5, [track('pelvis'), track('hand_r')])], // hero-only joint
+      ['flap', new AnimationClip('Flap', 0.5, [track('wing_r')])] // dragon-only joint
+    ])
+    const meshes = [hero.skinnedMesh, dragon.skinnedMesh]
+    const host = {
+      get_scene: () => hero.scene,
+      get_active_skinned_meshes: () => meshes,
+      get_active_clips: () => hostClips,
+      get_current_clip_id: () => 'walk',
+      get_skeleton_type: () => 'custom'
+    }
+    const wb = new MotionCombatWorkbench(host)
+    wb.mount()
+    document.querySelector<HTMLButtonElement>('#m2m-workbench-toggle')?.click()
+    const [heroId, dragonId] = Array.from(document.querySelector<HTMLSelectElement>('#wb-active-character')!.options, (option) => option.value)
+    const owners = (project = wb.get_project()): Record<string, string | undefined> =>
+      Object.fromEntries(project.clips.map((clip) => [clip.clipId, clip.rigId]))
+
+    // The shared-name clip goes to nobody until the user chooses; unique joints bind automatically.
+    expect(owners()).toEqual({ slash: heroId, flap: dragonId })
+    const card = document.querySelector<HTMLElement>('#wb-clip-ownership')!
+    expect(card.hidden).toBe(false)
+    expect(card.textContent).toContain('Walk (matches Hero, Dragon)')
+    await wb.run_validated_export('m2m-project')
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Assign 1 animation clip(s) to a character before exporting: "Walk"')
+
+    const choice = card.querySelector<HTMLSelectElement>('select[data-clip-id="walk"]')!
+    choice.value = dragonId
+    choice.closest('.m2m-wb-row')!.querySelector('button')!.click()
+    expect(card.hidden).toBe(true)
+    wb.sync_from_host()
+    expect(owners()).toEqual({ slash: heroId, flap: dragonId, walk: dragonId })
+
+    // Reordering the scene and resyncing cannot move a bound clip.
+    meshes.reverse()
+    wb.sync_from_host()
+    expect(owners()).toEqual({ slash: heroId, flap: dragonId, walk: dragonId })
+
+    // Saved ownership is restored on reopen without asking again.
+    const reopened = new MotionCombatWorkbench(host)
+    reopened.set_project(structuredClone(wb.get_project()))
+    expect(owners(reopened.get_project())).toEqual({ slash: heroId, flap: dragonId, walk: dragonId })
+  })
+
   it('supports editable tail params, equipped weapon inspection, baked export, contact propagation to test mode, and GLB asset packaging', async () => {
     document.body.innerHTML = ''
     const { wb, exportBakedSpy, buildGlbSpy } = create_workbench_fixture()

@@ -1,8 +1,7 @@
 import {
-  AnimationClip,
+  type AnimationClip,
   type Bone,
   type Object3D,
-  PropertyBinding,
   type Scene,
   Skeleton,
   type SkinnedMesh,
@@ -47,6 +46,7 @@ import { collect_skin_bones, RigIdentityRegistry } from '../rigging/RigIdentityR
 import { TailBuilder } from '../rigging/TailBuilder.ts'
 import { ProceduralWingTailSystem, type TailBehaviorPreset, type WingFlightMode } from '../secondary-motion/ProceduralWingTailSystem.ts'
 import { has_rig_project_data, merge_rig_project, split_rig_project } from './WorkbenchRigProject.ts'
+import { ClipOwnershipRegistry, type OwnershipRig, type UnassignedClip } from './ClipOwnership.ts'
 import { WorldCollisionBackend } from '../world/WorldCollisionBackend.ts'
 
 export interface AttachedPropEntry {
@@ -146,6 +146,7 @@ export class MotionCombatWorkbench {
   private exportInProgress = false
   private archivedAssets = new Map<string, Uint8Array>()
   private archivedCharacters: ArchivedCharacter[] = []
+  private readonly clipOwnership = new ClipOwnershipRegistry()
   private readonly world = new WorldCollisionBackend(create_default_test_obstacles())
   private readonly runtime = new MotionRuntime(this.world)
   private readonly playtest = new PlaytestRunner(this.runtime)
@@ -193,6 +194,7 @@ export class MotionCombatWorkbench {
           <label for="wb-active-character">Active character</label>
           <select id="wb-active-character"></select>
         </div>
+        <section class="m2m-wb-card" id="wb-clip-ownership" hidden aria-label="Animation clip ownership"></section>
         <div class="m2m-wb-tabs" role="tablist">
           <button type="button" class="m2m-wb-tab is-active" data-wb-tab="rig">Rig &amp; AI</button>
           <button type="button" class="m2m-wb-tab" data-wb-tab="editor">Anim Editor</button>
@@ -287,6 +289,7 @@ export class MotionCombatWorkbench {
     this.otherRigs = null
     this.archivedAssets = assets
     this.project = project
+    this.clipOwnership.reset(project)
     this.sync_from_host()
     this.render()
   }
@@ -342,24 +345,27 @@ export class MotionCombatWorkbench {
     this.project.animationStacks = Array.from(byClip.values())
   }
 
+  /**
+   * Clips owned by one character. Archived characters carry their own clips; host-library clips
+   * use explicit ownership bindings so characters sharing joint names never trade clips.
+   */
   private get_editor_clips (editor = this.editor): Map<string, AnimationClip> {
     const archived = this.archivedCharacters.find((character) => character.meshes.some((mesh) => editor.meshes.includes(mesh)))
     if (archived !== undefined) return archived.clips
-    const clips = this.host.get_active_clips()
-    if (this.editors.size <= 1) return clips
-    const bones = new Set(editor.skeleton.bones.map((bone) => bone.name))
-    const names = new Set([...bones, ...editor.meshes.map((mesh) => mesh.name)])
-    const scoped = new Map<string, AnimationClip>()
-    for (const [id, clip] of clips) {
-      const targets = clip.tracks.map((track) => {
-        const binding = PropertyBinding.parseTrackName(track.name)
-        return binding.objectName === 'bones' ? binding.objectIndex : binding.nodeName
-      })
-      if (!targets.some((name) => bones.has(name))) continue
-      const tracks = clip.tracks.filter((_, index) => names.has(targets[index]))
-      scoped.set(id, tracks.length === clip.tracks.length ? clip : new AnimationClip(clip.name, clip.duration, tracks, clip.blendMode))
-    }
-    return scoped
+    return this.clipOwnership.clips_for_rig(editor.registry.get_rig_id(), this.host.get_active_clips(), this.ownership_rigs())
+  }
+
+  private ownership_rigs (): OwnershipRig[] {
+    return Array.from(this.editors, ([rigId, editor]) => ({
+      rigId,
+      targetNames: new Set([...editor.skeleton.bones.map((bone) => bone.name), ...editor.meshes.map((mesh) => mesh.name)])
+    }))
+  }
+
+  /** Host-library clips that no loaded character owns; always empty for archived characters. */
+  private get_unassigned_clips (): UnassignedClip[] {
+    if (this.archivedCharacters.length > 0) return []
+    return this.clipOwnership.unassigned(this.host.get_active_clips(), this.ownership_rigs())
   }
 
   private get_editor_clip_id (): string | null {
@@ -435,6 +441,7 @@ export class MotionCombatWorkbench {
     })
     this.editors.clear()
     for (const [id, editor] of available) this.editors.set(id, editor)
+    this.clipOwnership.reconcile_loaded_rigs(available.keys())
     // Scope the legacy single-rig records before registering any additional characters.
     const ordered = Array.from(available.values()).sort((a, b) =>
       Number(saved.some((rig) => rig.rigId === b.registry.get_rig_id())) -
@@ -711,9 +718,79 @@ export class MotionCombatWorkbench {
     return true
   }
 
+  private render_clip_ownership (): void {
+    const card = this.rootEl?.querySelector<HTMLElement>('#wb-clip-ownership')
+    if (card == null) return
+    const unassigned = this.get_unassigned_clips()
+    const pending = unassigned.filter((clip) => clip.reason !== 'owner-unloaded')
+    card.hidden = unassigned.length === 0
+    card.replaceChildren()
+    if (unassigned.length === 0) return
+    const busy = this.activeWorkerAbort !== null || this.exportInProgress
+    const labelFor = (rigId: string): string => this.editors.get(rigId)?.label ?? rigId
+    const assign = (clipId: string, rigId: string): void => {
+      this.clipOwnership.bind(clipId, rigId, 'manual')
+      if (rigId === this.editor.registry.get_rig_id()) this.refresh_clip_metadata()
+      this.render()
+    }
+
+    const heading = document.createElement('strong')
+    heading.textContent = 'Assign animation clips'
+    const help = document.createElement('p')
+    help.textContent = pending.length > 0
+      ? 'These clips could belong to more than one loaded character, or to none. Choose an owner for each one. ' +
+        'Exports stay blocked until every clip has one.'
+      : 'These clips belong to a character that is not loaded, so they are left out. Reassign one only if it should move.'
+    card.append(heading, help)
+
+    for (const clip of unassigned) {
+      const row = document.createElement('div')
+      row.className = 'm2m-wb-row'
+      const label = document.createElement('label')
+      const reason = clip.reason === 'owner-unloaded'
+        ? `owned by ${clip.ownerRigId ?? 'a character'}, which isn't loaded`
+        : clip.reason === 'ambiguous'
+          ? `matches ${clip.candidateRigIds.map(labelFor).join(', ')}`
+          : 'matches no loaded character'
+      label.textContent = `${clip.name} (${reason}) `
+      const select = document.createElement('select')
+      select.dataset.clipId = clip.clipId
+      for (const [rigId, editor] of this.editors) select.append(new Option(editor.label, rigId))
+      select.value = clip.candidateRigIds.includes(this.editor.registry.get_rig_id()) || clip.candidateRigIds.length === 0
+        ? this.editor.registry.get_rig_id()
+        : clip.candidateRigIds[0]
+      label.append(select)
+      const apply = document.createElement('button')
+      apply.type = 'button'
+      apply.className = 'm2m-wb-btn'
+      apply.textContent = 'Assign'
+      apply.disabled = busy
+      apply.addEventListener('click', () => assign(clip.clipId, select.value))
+      row.append(label, apply)
+      card.append(row)
+    }
+
+    if (pending.length > 1) {
+      const all = document.createElement('button')
+      all.type = 'button'
+      all.className = 'm2m-wb-btn'
+      all.id = 'wb-assign-all-clips'
+      all.textContent = `Assign all ${pending.length} to ${this.editor.label}`
+      all.disabled = busy
+      all.addEventListener('click', () => {
+        const rigId = this.editor.registry.get_rig_id()
+        for (const clip of pending) this.clipOwnership.bind(clip.clipId, rigId, 'manual')
+        this.refresh_clip_metadata()
+        this.render()
+      })
+      card.append(all)
+    }
+  }
+
   private render (): void {
     if (this.bodyEl === null) return
     this.render_character_selector()
+    this.render_clip_ownership()
     if (this.render_identity_review()) return
 
     const profile = this.project.rigProfiles[0]
@@ -2285,7 +2362,9 @@ export class MotionCombatWorkbench {
             const clips = new Map<string, AnimationClip>()
             for (const clip of gltf.animations) {
               const metadata = project.clips.find((entry) => entry.name === clip.name &&
-                (entry.assetPath === asset.path || asset.clipIds?.includes(entry.clipId) === true) &&
+                (entry.assetId !== undefined
+                  ? entry.assetId === asset.assetId
+                  : entry.assetPath === asset.path || asset.clipIds?.includes(entry.clipId) === true) &&
                 (entry.rigId === undefined || entry.rigId === asset.rigId))
               clips.set(metadata?.clipId ?? clip.name, clip)
             }
@@ -2349,6 +2428,7 @@ export class MotionCombatWorkbench {
         }
         metadata.rigId = rigId
         metadata.assetPath = path
+        metadata.assetId = asset.assetId
       }
     }
     for (const scenario of project.scenarios) {
@@ -2369,6 +2449,12 @@ export class MotionCombatWorkbench {
     if (this.exportInProgress) return
     if (Array.from(this.editors.values()).some((editor) => editor.registry.get_pending_reviews().length > 0)) {
       this.log('Review bone identities for each character before exporting.')
+      return
+    }
+    const unowned = this.get_unassigned_clips().filter((clip) => clip.reason !== 'owner-unloaded')
+    if (unowned.length > 0) {
+      this.log(`Assign ${unowned.length} animation clip(s) to a character before exporting: ${unowned.map((clip) => `"${clip.name}"`).join(', ')}.`)
+      this.render()
       return
     }
     this.refresh_clip_metadata()

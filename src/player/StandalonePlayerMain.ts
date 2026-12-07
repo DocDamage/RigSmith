@@ -115,6 +115,7 @@ function build_actor_clip_map (
     const owner = clip_rig_id(project, meta)
     if (owner !== undefined && owner !== actorDef.rigId) continue
     const matches = sources.filter(({ asset }) =>
+      (meta.assetId === undefined || asset.assetId === meta.assetId) &&
       (meta.assetPath === undefined || asset.path === meta.assetPath) &&
       (asset.clipIds === undefined || asset.clipIds.includes(meta.clipId)))
       .flatMap(({ animations }) => animations.filter((clip) => clip.name === meta.name && binds(clip)))

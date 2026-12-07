@@ -36,9 +36,10 @@ export function secondary_rig_id (project: MotionProject, secondary: MotionProje
 }
 
 export function clip_rig_id (project: MotionProject, clip: MotionProject['clips'][number]): string | undefined {
-  return resolve_rig_owner(project, clip.rigId, project.assets.filter((asset) =>
-    asset.rigId !== undefined && (asset.path === clip.assetPath || asset.clipIds?.includes(clip.clipId) === true))
-    .map((asset) => asset.rigId!))
+  const linked = clip.assetId !== undefined
+    ? project.assets.filter((asset) => asset.assetId === clip.assetId)
+    : project.assets.filter((asset) => asset.path === clip.assetPath || asset.clipIds?.includes(clip.clipId) === true)
+  return resolve_rig_owner(project, clip.rigId, linked.flatMap((asset) => asset.rigId ?? []))
 }
 
 export function matching_animation_assets (project: MotionProject, rigId: string, character?: Asset): Asset[] {

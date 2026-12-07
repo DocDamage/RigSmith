@@ -142,6 +142,13 @@ export function verify_package_references (options: {
       asset.path === clip.assetPath && asset.kind !== 'weapon' && (asset.rigId === undefined || asset.rigId === rigId))) {
       error('UNRESOLVED_CLIP_ASSET', clip.clipId, `Source asset "${clip.assetPath}" is missing or belongs to a different rig.`)
     }
+    if (clip.assetId !== undefined) {
+      const source = assets.get(clip.assetId)
+      if (source === undefined || source.kind === 'weapon' || (source.rigId !== undefined && source.rigId !== rigId) ||
+        (clip.assetPath !== undefined && source.path !== clip.assetPath)) {
+        error('UNRESOLVED_CLIP_ASSET', clip.clipId, `Source asset "${clip.assetId}" is missing, mismatched, or belongs to a different rig.`)
+      }
+    }
   }
   for (const [rigId, entries] of anchors) {
     for (const entry of entries) {

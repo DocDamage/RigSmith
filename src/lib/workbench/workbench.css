@@ -116,8 +116,17 @@
   padding: 8px 12px;
 }
 
-#wb-character-picker[hidden] {
+#wb-character-picker[hidden],
+#wb-clip-ownership[hidden] {
   display: none;
+}
+
+#wb-clip-ownership {
+  margin: 0 12px 8px;
+}
+
+#wb-clip-ownership p {
+  margin: 0;
 }
 
 .m2m-wb-btn {

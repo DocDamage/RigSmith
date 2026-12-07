@@ -452,6 +452,8 @@ export interface ProjectClipMetadata {
   rootMotion: boolean
   sourceHash: string
   assetPath?: string
+  /** Character or animation asset whose GLB carries this clip; binds the clip to that asset's rig. */
+  assetId?: string
 }
 
 export interface MotionProject {
