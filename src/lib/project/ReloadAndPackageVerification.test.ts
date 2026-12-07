@@ -280,7 +280,16 @@ describe('Disk-Based Bone Identity Reload & Final-Package Verification', () => {
       wbReloaded.sync_from_host()
 
       const reloadedReg = new RigIdentityRegistry(unpacked.project.rigs[0].rigId, 'human')
-      reloadedReg.register_skeleton(reloadedMeshes[0].skeleton, reloadedMeshes, unpacked.project.rigs[0])
+      const originalSkins = unpacked.project.rigs[0].skins
+      for (const mesh of reloadedMeshes) delete mesh.userData.m2mSkinId
+      const reversed = [...reloadedMeshes].reverse()
+      const weightsBefore = reversed.map((mesh) => Array.from(mesh.geometry.getAttribute('skinWeight').array))
+      const indicesBefore = reversed.map((mesh) => Array.from(mesh.geometry.getAttribute('skinIndex').array))
+      const restored = reloadedReg.register_skeleton(reversed[0].skeleton, reversed, unpacked.project.rigs[0])
+      expect(restored.skins.map((skin) => skin.skinId)).toEqual(originalSkins.map((skin) => skin.skinId).reverse())
+      expect(restored.skins.map((skin) => skin.jointBoneIds)).toEqual(originalSkins.map((skin) => skin.jointBoneIds).reverse())
+      expect(reversed.map((mesh) => Array.from(mesh.geometry.getAttribute('skinWeight').array))).toEqual(weightsBefore)
+      expect(reversed.map((mesh) => Array.from(mesh.geometry.getAttribute('skinIndex').array))).toEqual(indicesBefore)
 
       // Verify ALL saved IDs resolve to real bones on the freshly loaded disk model
       expect(reloadedReg.get_bone_by_id(handBoneId)?.name).toBe('reimported_renamed_grip')
@@ -294,6 +303,43 @@ describe('Disk-Based Bone Identity Reload & Final-Package Verification', () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true })
     }
+  })
+
+  it('requires reconciliation for coincident renamed bones and duplicate embedded identities', () => {
+    const root = new Bone(); root.name = 'root'
+    const first = new Bone(); first.name = 'wing_digit_a'
+    const second = new Bone(); second.name = 'wing_digit_b'
+    root.add(first, second)
+    const saved = new RigIdentityRegistry('wing_rig').register_skeleton(new Skeleton([root, first, second]))
+    const freshRoot = new Bone(); freshRoot.name = 'root'
+    const left = new Bone(); left.name = 'renamed_a'
+    const right = new Bone(); right.name = 'renamed_b'
+    freshRoot.add(left, right)
+    const fresh = new Skeleton([right, freshRoot, left])
+    const registry = new RigIdentityRegistry('wing_rig')
+
+    registry.register_skeleton(fresh, [], saved)
+    const digitA = saved.bones[1].boneId
+    const digitB = saved.bones[2].boneId
+    expect(registry.get_pending_reviews()).toHaveLength(2)
+    expect(registry.get_bone_by_id(digitA)).toBeUndefined()
+    expect(registry.get_bone_by_id(digitB)).toBeUndefined()
+    expect(registry.reconcile(left, digitA)).toBe(true)
+    expect(registry.reconcile(right, digitA)).toBe(false)
+    expect(registry.reconcile(right, digitB)).toBe(true)
+    registry.register_skeleton(fresh, [], saved)
+    expect(registry.get_pending_reviews()).toHaveLength(0)
+    expect(registry.get_bone_by_id(digitA)).toBe(left)
+    expect(registry.get_bone_by_id(digitB)).toBe(right)
+
+    right.userData.m2mBoneId = digitA
+    const duplicateRegistry = new RigIdentityRegistry('wing_rig')
+    duplicateRegistry.register_skeleton(fresh, [], saved)
+    expect(duplicateRegistry.get_pending_reviews().map((review) => review.duplicateId)).toEqual([digitA, digitA])
+    expect(duplicateRegistry.reconcile(left, digitA)).toBe(true)
+    duplicateRegistry.register_skeleton(fresh, [], saved)
+    expect(duplicateRegistry.get_bone_by_id(digitA)).toBe(left)
+    expect(duplicateRegistry.get_pending_reviews().map((review) => review.bone)).toEqual([right])
   })
 
   it('verifies actual exported GLB bytes, required assets, and cross-references inside the final ZIP and catches packaging corruption', async () => {

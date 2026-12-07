@@ -112,6 +112,14 @@
   flex-wrap: wrap;
 }
 
+#wb-character-picker {
+  padding: 8px 12px;
+}
+
+#wb-character-picker[hidden] {
+  display: none;
+}
+
 .m2m-wb-btn {
   padding: 5px 10px;
   border-radius: 6px;

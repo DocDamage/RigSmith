@@ -1,12 +1,14 @@
 import { type AnimationClip, type Skeleton, type SkinnedMesh } from 'three'
 import { PortablePlayerPackager } from '../project/PortablePlayerPackager.ts'
 import { ProjectArchive } from '../project/ProjectArchive.ts'
+import { attachment_rig_id, clip_rig_id, resolve_rig_owner } from '../project/ProjectRigReferences.ts'
 import {
   type MotionProject,
   type ReplayInputFrame,
   type RigCapabilityProfile
 } from '../project/ProjectSchema.ts'
 import { type RigIdentityRegistry } from '../rigging/RigIdentityRegistry.ts'
+import { verify_package_references } from './PackageReferenceValidator.ts'
 import { AssetValidator, type PreflightIssue, type PreflightValidationReport } from './AssetValidator.ts'
 
 export type UniversalExportPreset = 'glb-standard' | 'fbx-standard' | 'm2m-project' | 'standalone-player'
@@ -87,9 +89,10 @@ export class UniversalExportCenter {
     clips: AnimationClip[]
     profile?: RigCapabilityProfile
   }): UniversalExportInspectionReport {
-    const profile = options.profile ?? options.project.rigProfiles[0]
-    const combat = options.project.combatProfiles[0]
-    const anchors = options.project.attachments
+    const rigId = options.registry.get_rig_id()
+    const profile = options.profile ?? options.project.rigProfiles.find((entry) => entry.rigId === rigId)
+    const combat = options.project.combatProfiles.find((entry) => entry.rigId === rigId)
+    const anchors = options.project.attachments.filter((anchor) => attachment_rig_id(options.project, anchor) === rigId)
 
     const preflight = AssetValidator.run_preflight_check({
       skinnedMeshes: options.skinnedMeshes,
@@ -97,7 +100,9 @@ export class UniversalExportCenter {
       registry: options.registry,
       clips: options.clips,
       anchors,
-      contactTracks: options.project.contactTracks,
+      contactTracks: options.project.contactTracks.filter((track) =>
+        resolve_rig_owner(options.project, track.rigId, options.project.clips.filter((clip) => clip.clipId === track.clipId)
+          .flatMap((clip) => clip_rig_id(options.project, clip) ?? [])) === rigId),
       combatProfile: combat,
       requireCustomMetadata: options.preset === 'm2m-project' || options.preset === 'standalone-player',
       hasCustomMetadata: options.project.rigs.length > 0
@@ -426,6 +431,8 @@ export class UniversalExportCenter {
 
     let project: MotionProject
     let assetBlobs: Map<string, Uint8Array>
+    let entryScenarioId: string | null | undefined
+    let recordedInputs: ReplayInputFrame[] = []
 
     try {
       if (options.preset === 'm2m-project') {
@@ -436,6 +443,8 @@ export class UniversalExportCenter {
       } else {
         const loaded = await PortablePlayerPackager.load_package(options.packageBytes)
         project = loaded.project
+        entryScenarioId = loaded.config.entryScenarioId
+        recordedInputs = loaded.recordedInputs
         assetBlobs = loaded.assets
         checkedFiles.push('runtime-config.json', 'project.m2m.json', 'index.html', 'player-runtime.js')
         if (!loaded.playerRuntimeScript || loaded.playerRuntimeScript.trim().length < 50) {
@@ -497,58 +506,20 @@ export class UniversalExportCenter {
       }
     }
 
-    // Verify internal cross-references inside the packaged MotionProject
-    const rigIds = new Set(project.rigs.map((r) => r.rigId))
-    const boneIds = new Set(project.rigs.flatMap((r) => r.bones.map((b) => b.boneId)))
-    const combatIds = new Set(project.combatProfiles.map((c) => c.profileId))
-
-    for (const asset of project.assets) {
-      if (asset.rigId !== undefined && rigIds.size > 0 && !rigIds.has(asset.rigId)) {
-        issues.push({
-          severity: 'error',
-          code: 'UNRESOLVED_ASSET_RIG_REF',
-          message: `Asset "${asset.path}" references missing rigId "${asset.rigId}".`,
-          target: asset.assetId
-        })
-      }
-    }
-    for (const rp of project.rigProfiles) {
-      if (boneIds.size > 0) {
-        for (const limb of rp.supportLimbs) {
-          for (const bId of limb.orderedBoneIds) {
-            if (!boneIds.has(bId)) {
-              issues.push({
-                severity: 'error',
-                code: 'UNRESOLVED_LIMB_BONE_REF',
-                message: `Support limb "${limb.label}" references missing boneId "${bId}" in packaged project.`,
-                target: limb.limbId
-              })
-            }
-          }
-        }
-      }
-    }
-    for (const att of project.attachments) {
-      if (boneIds.size > 0 && !boneIds.has(att.parentBoneId)) {
-        issues.push({
-          severity: 'error',
-          code: 'UNRESOLVED_ATTACHMENT_BONE_REF',
-          message: `Attachment "${att.label}" references missing parentBoneId "${att.parentBoneId}".`,
-          target: att.anchorId
-        })
-      }
-    }
-    for (const scn of project.scenarios) {
-      for (const act of scn.actors) {
-        if (combatIds.size > 0 && !combatIds.has(act.combatProfileId)) {
-          issues.push({
-            severity: 'error',
-            code: 'UNRESOLVED_ACTOR_COMBAT_REF',
-            message: `Scenario actor "${act.actorId}" references missing combatProfileId "${act.combatProfileId}".`,
-            target: act.actorId
-          })
-        }
-      }
+    try {
+      issues.push(...verify_package_references({
+        project,
+        glbs: new Map(glbValidations.filter((asset) => asset.khronosPassed).map((asset) => [asset.path, assetBlobs.get(asset.path)!])),
+        standalone: options.preset === 'standalone-player',
+        entryScenarioId,
+        recordedInputs
+      }))
+    } catch (err) {
+      issues.push({
+        severity: 'error',
+        code: 'INVALID_PACKAGE_REFERENCES',
+        message: `Unable to verify project references: ${err instanceof Error ? err.message : String(err)}`
+      })
     }
 
     const passed = !issues.some((i) => i.severity === 'error')

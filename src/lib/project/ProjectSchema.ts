@@ -33,6 +33,7 @@ export const DEFAULT_UNIT_BASIS: UnitBasisConvention = {
 }
 
 export interface BoneIdentityRecord {
+  meshInfluence?: number
   boneId: string
   name: string
   parentBoneId: string | null
@@ -42,6 +43,7 @@ export interface BoneIdentityRecord {
 }
 
 export interface SkinBindingIdentityRecord {
+  meshTopology?: string
   skinId: string
   meshName: string
   jointBoneIds: string[]
@@ -139,6 +141,7 @@ export interface ContactDetectionSettings {
 }
 
 export interface ContactTrack {
+  rigId?: string
   trackId: string
   clipId: string
   limbId: string
@@ -186,6 +189,7 @@ export interface SecondaryChainDefinition {
 }
 
 export interface SecondaryMotionProfile {
+  rigId?: string
   profileId: string
   solverVersion: string
   units: 'meters'
@@ -194,6 +198,7 @@ export interface SecondaryMotionProfile {
 }
 
 export interface AttachmentAnchor {
+  rigId?: string
   anchorId: string
   label: string
   parentAssetId: string | null
@@ -307,6 +312,7 @@ export interface TestScenarioObstacle {
 export type TargetBehaviorType = 'stationary' | 'crossing' | 'blocking' | 'scripted-attack'
 
 export interface TestScenarioActor {
+  characterAssetId?: string
   actorId: string
   label: string
   team: 'player' | 'enemy'
@@ -364,6 +370,7 @@ export interface ReplaySnapshot {
 }
 
 export interface BakeRecord {
+  rigId?: string
   bakeId: string
   clipId: string
   inputHash: string
@@ -436,6 +443,7 @@ export interface AutomationReport {
 }
 
 export interface ProjectClipMetadata {
+  rigId?: string
   clipId: string
   name: string
   duration: number

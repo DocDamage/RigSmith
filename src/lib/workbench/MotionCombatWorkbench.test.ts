@@ -5,6 +5,7 @@ import {
   BoxGeometry,
   BufferGeometry,
   Float32BufferAttribute,
+  Group,
   Mesh,
   MeshBasicMaterial,
   QuaternionKeyframeTrack,
@@ -14,6 +15,7 @@ import {
 } from 'three'
 import { PortablePlayerPackager } from '../project/PortablePlayerPackager.ts'
 import { MotionCombatWorkbench } from './MotionCombatWorkbench.ts'
+import { ExportHierarchyService } from '../processes/export-to-file/ExportHierarchyService.ts'
 
 function create_workbench_fixture () {
   const scene = new Scene()
@@ -64,10 +66,62 @@ function create_workbench_fixture () {
     build_character_glb_bytes: buildGlbSpy
   })
 
-  return { wb, exportBakedSpy, buildGlbSpy, handR }
+  return { wb, exportBakedSpy, buildGlbSpy, handR, skinnedMesh, scene, clips }
 }
 
 describe('MotionCombatWorkbench integration fixes', () => {
+  it('registers independent characters and switches their rig edits and undo histories', () => {
+    document.body.innerHTML = ''
+    const hero = create_workbench_fixture()
+    const dragon = create_workbench_fixture()
+    hero.skinnedMesh.name = 'Hero'
+    dragon.skinnedMesh.name = 'Dragon'
+    dragon.handR.name = 'wing_r'
+    const root = new Group()
+    root.add(hero.skinnedMesh, dragon.skinnedMesh, hero.skinnedMesh.skeleton.bones[0], dragon.skinnedMesh.skeleton.bones[0])
+    hero.scene.add(root)
+    const exported = ExportHierarchyService.clone_character_scene([hero.skinnedMesh])
+    expect(exported.getObjectByName('Dragon')).toBeUndefined()
+    expect(exported.getObjectByName('wing_r')).toBeUndefined()
+    const heroClone = exported.getObjectByName('Hero') as SkinnedMesh
+    expect(heroClone.skeleton.bones[0]).toBe(exported.getObjectByName('root'))
+    expect(heroClone.skeleton.bones[0]).not.toBe(hero.skinnedMesh.skeleton.bones[0])
+    expect(hero.skinnedMesh.parent).toBe(root)
+    const meshes = [hero.skinnedMesh, dragon.skinnedMesh]
+    const wb = new MotionCombatWorkbench({
+      get_scene: () => hero.scene,
+      get_active_skinned_meshes: () => meshes,
+      get_active_clips: () => hero.clips,
+      get_current_clip_id: () => 'walk',
+      get_skeleton_type: () => 'custom'
+    })
+    wb.mount()
+    document.querySelector<HTMLButtonElement>('#m2m-workbench-toggle')?.click()
+    const select = document.querySelector<HTMLSelectElement>('#wb-active-character')!
+    const [heroId, dragonId] = Array.from(select.options, (option) => option.value)
+    const pick = (rigId: string): void => {
+      select.value = rigId
+      select.dispatchEvent(new Event('change'))
+    }
+    document.querySelector<HTMLButtonElement>('#wb-add-tail')?.click()
+    pick(dragonId)
+    document.querySelector<HTMLButtonElement>('#wb-bone-undo')?.click()
+    const project = wb.get_project()
+    expect(project.rigs).toHaveLength(2)
+    expect(project.rigProfiles).toHaveLength(2)
+    expect(project.combatProfiles).toHaveLength(2)
+    expect(project.attachments.filter((anchor) => anchor.rigId === dragonId)).toHaveLength(2)
+    expect(project.secondaryMotionProfiles.find((profile) => profile.rigId === heroId)?.chains).toHaveLength(1)
+    expect(project.secondaryMotionProfiles.find((profile) => profile.rigId === dragonId)?.chains).toHaveLength(0)
+    meshes.reverse()
+    wb.sync_from_host()
+    expect(select.value).toBe(dragonId)
+    pick(heroId)
+    document.querySelector<HTMLButtonElement>('#wb-undo-tail')?.click()
+    expect(wb.get_project().secondaryMotionProfiles.find((profile) => profile.rigId === heroId)?.chains).toHaveLength(0)
+    expect(wb.get_project().rigs.find((rig) => rig.rigId === dragonId)?.bones.some((bone) => bone.name === 'wing_r')).toBe(true)
+  })
+
   it('supports editable tail params, equipped weapon inspection, baked export, contact propagation to test mode, and GLB asset packaging', async () => {
     document.body.innerHTML = ''
     const { wb, exportBakedSpy, buildGlbSpy } = create_workbench_fixture()

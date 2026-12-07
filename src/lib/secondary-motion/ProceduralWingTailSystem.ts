@@ -16,6 +16,7 @@ export type WingFlightMode = 'flap' | 'glide' | 'hover' | 'fold'
 export type TailBehaviorPreset = 'idle-sway' | 'curl' | 'coil' | 'strike' | 'counterbalance'
 
 export interface WingRigConfig {
+  rigId?: string
   wingId: string
   side: 'left' | 'right'
   shoulderBoneId: string
@@ -34,6 +35,7 @@ export interface WingRigConfig {
 }
 
 export interface TailProceduralConfig {
+  rigId?: string
   chainId: string
   preset: TailBehaviorPreset
   intensity: number

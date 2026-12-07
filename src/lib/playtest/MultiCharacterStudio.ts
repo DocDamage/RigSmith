@@ -165,6 +165,10 @@ export class MultiCharacterStudio {
     this.interactions.set(def.interactionId, { ...def })
   }
 
+  public remove_paired_interaction (interactionId: string): void {
+    this.interactions.delete(interactionId)
+  }
+
   public list_paired_interactions (): PairedInteractionDefinition[] {
     return Array.from(this.interactions.values())
   }

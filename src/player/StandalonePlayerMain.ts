@@ -19,7 +19,8 @@ import {
   type TestScenarioActor
 } from '../lib/project/ProjectSchema.ts'
 import { RigCapabilityMapper } from '../lib/rigging/RigCapabilityMapper.ts'
-import { RigIdentityRegistry } from '../lib/rigging/RigIdentityRegistry.ts'
+import { attachment_rig_id, clip_rig_id, matching_animation_assets, resolve_character_asset, resolve_rig_owner, secondary_rig_id } from '../lib/project/ProjectRigReferences.ts'
+import { collect_skin_bones, RigIdentityRegistry } from '../lib/rigging/RigIdentityRegistry.ts'
 import { WorldCollisionBackend } from '../lib/world/WorldCollisionBackend.ts'
 
 interface PortableConfig {
@@ -84,54 +85,42 @@ function create_fallback_procedural_rig (rigId: string): { skeleton: THREE.Skele
   return { skeleton, rootGroup }
 }
 
-function resolve_actor_character_asset (
-  project: MotionProject,
-  actorDef: TestScenarioActor
-): MotionProject['assets'][number] | undefined {
-  const charAssets = project.assets.filter((a) => a.kind === 'character')
-  return (
-    charAssets.find((a) => a.rigId === actorDef.rigId) ??
-    charAssets.find((a) => a.assetId === actorDef.rigId) ??
-    charAssets[0]
-  )
-}
-
 function build_actor_clip_map (
   project: MotionProject,
   actorDef: TestScenarioActor,
   charAsset: MotionProject['assets'][number] | undefined,
   actorAnimations: THREE.AnimationClip[],
-  extraAnimAssets: Map<string, LoadedGltfAsset>
+  extraAnimAssets: Map<string, LoadedGltfAsset>,
+  registry: RigIdentityRegistry
 ): Map<string, THREE.AnimationClip> {
-  const clipMap = new Map<string, THREE.AnimationClip>()
-  for (const clip of actorAnimations) {
-    clipMap.set(clip.name, clip)
-  }
-
-  // Load any standalone animation assets tagged to this rigId or referenced in charAsset.clipIds
-  const matchingAnimAssets = project.assets.filter(
-    (a) => a.kind === 'animation' && (a.rigId === actorDef.rigId || a.rigId === undefined)
-  )
-  for (const animAsset of matchingAnimAssets) {
-    const loaded = extraAnimAssets.get(animAsset.path)
-    if (loaded === undefined) continue
-    for (const clip of loaded.animations) {
-      clipMap.set(clip.name, clip)
+  const clips = new Map<string, THREE.AnimationClip>()
+  const sources = [
+    ...(charAsset === undefined ? [] : [{ asset: charAsset, animations: actorAnimations }]),
+    ...matching_animation_assets(project, actorDef.rigId, charAsset).map((asset) =>
+      ({ asset, animations: extraAnimAssets.get(asset.path)?.animations ?? [] }))
+  ]
+  const activeBones = new Set(registry.get_registered_bones().map((bone) => bone.name))
+  const binds = (clip: THREE.AnimationClip): boolean => clip.tracks.some((track) => {
+    const binding = THREE.PropertyBinding.parseTrackName(track.name)
+    return activeBones.has(binding.objectName === 'bones' ? binding.objectIndex : binding.nodeName)
+  })
+  for (const { asset, animations } of sources) {
+    if (asset.clipIds === undefined) {
+      for (const clip of animations) {
+        if (binds(clip) && !clips.has(clip.name)) clips.set(clip.name, clip)
+      }
     }
   }
-
-  const allowedClipIds = charAsset?.clipIds !== undefined ? new Set(charAsset.clipIds) : null
-  for (const clipMeta of project.clips) {
-    if (allowedClipIds !== null && !allowedClipIds.has(clipMeta.clipId)) {
-      continue
-    }
-    const byName = clipMap.get(clipMeta.name)
-    if (byName !== undefined) {
-      clipMap.set(clipMeta.clipId, byName)
-    }
+  for (const meta of project.clips) {
+    const owner = clip_rig_id(project, meta)
+    if (owner !== undefined && owner !== actorDef.rigId) continue
+    const matches = sources.filter(({ asset }) =>
+      (meta.assetPath === undefined || asset.path === meta.assetPath) &&
+      (asset.clipIds === undefined || asset.clipIds.includes(meta.clipId)))
+      .flatMap(({ animations }) => animations.filter((clip) => clip.name === meta.name && binds(clip)))
+    if (matches.length === 1) clips.set(meta.clipId, matches[0])
   }
-
-  return clipMap
+  return clips
 }
 
 function map_contact_tracks_for_profile (
@@ -142,7 +131,7 @@ function map_contact_tracks_for_profile (
 ): Map<string, ContactTrack> {
   const out = new Map<string, ContactTrack>()
   const preferredTracks = tracks.filter((t) => clipIdsInActorLib.has(t.clipId))
-  const candidates = preferredTracks.length > 0 ? preferredTracks : tracks
+  const candidates = preferredTracks
 
   for (const track of candidates) {
     const directMatch = targetProfile.supportLimbs.find((l) => l.limbId === track.limbId)
@@ -227,6 +216,9 @@ async function boot_standalone_player (): Promise<void> {
     fetch('./replay-inputs.json').then((r) => r.json()).catch(() => []) as Promise<ReplayInputFrame[]>
   ])
 
+  const defaultRigs = project.rigs.map((rig) => rig.rigId)
+  if (defaultRigs.length === 0) defaultRigs.push('rig_player')
+  if (defaultRigs.length === 1) defaultRigs.push(defaultRigs[0])
   const scenario: TestScenario =
     project.scenarios.find((s) => s.scenarioId === config.entryScenarioId) ??
     project.scenarios[0] ??
@@ -236,30 +228,17 @@ async function boot_standalone_player (): Promise<void> {
       seed: 1,
       fixedTickHz: 60,
       obstacles: create_default_test_obstacles(),
-      actors: [
-        {
-          actorId: 'actor_player',
-          label: 'Player',
-          team: 'player',
-          rigId: project.rigs[0]?.rigId ?? 'rig_player',
-          combatProfileId: project.combatProfiles[0]?.profileId ?? 'combat_default',
-          position: [0, 0, 0],
-          yawRadians: 0,
-          behavior: 'player-controlled',
-          moveSpeedMps: 2.8
-        },
-        {
-          actorId: 'actor_target',
-          label: 'Target',
-          team: 'enemy',
-          rigId: project.rigs[0]?.rigId ?? 'rig_player',
-          combatProfileId: project.combatProfiles[0]?.profileId ?? 'combat_default',
-          position: [0, 0, 1.1],
-          yawRadians: Math.PI,
-          behavior: 'stationary',
-          moveSpeedMps: 2.0
-        }
-      ]
+      actors: defaultRigs.map((rigId, index) => ({
+        actorId: index === 0 ? 'actor_player' : index === 1 ? 'actor_target' : `actor_target_${index}`,
+        label: index === 0 ? 'Player' : `Target ${index}`,
+        team: index === 0 ? 'player' : 'enemy',
+        rigId,
+        combatProfileId: project.combatProfiles.find((profile) => profile.rigId === rigId)?.profileId ?? 'combat_default',
+        position: [0, 0, index * 1.1],
+        yawRadians: index === 0 ? 0 : Math.PI,
+        behavior: index === 0 ? 'player-controlled' : 'stationary',
+        moveSpeedMps: index === 0 ? 2.8 : 2
+      }))
     }
 
   // Set up Three.js renderer, scene, camera, lights, and obstacle geometry
@@ -305,7 +284,8 @@ async function boot_standalone_player (): Promise<void> {
     const existing = gltfCache.get(relPath)
     if (existing !== undefined) return existing
     try {
-      const gltf = await loader.loadAsync(`./assets/${relPath}`)
+      const urlPath = relPath.split('/').map(encodeURIComponent).join('/')
+      const gltf = await loader.loadAsync(`./assets/${urlPath}`)
       const entry: LoadedGltfAsset = { scene: gltf.scene, animations: gltf.animations }
       gltfCache.set(relPath, entry)
       return entry
@@ -329,8 +309,11 @@ async function boot_standalone_player (): Promise<void> {
   let totalClipsLoaded = 0
 
   for (const actorDef of scenario.actors) {
-    const charAsset = resolve_actor_character_asset(project, actorDef)
+    const charAsset = resolve_character_asset(project, actorDef)
     const loadedChar = charAsset !== undefined ? await loadGltfCached(charAsset.path) : null
+    if ((charAsset !== undefined && loadedChar === null) || (actorDef.characterAssetId !== undefined && charAsset === undefined)) {
+      throw new Error(`Could not load character asset for actor "${actorDef.actorId}".`)
+    }
 
     let visualRoot: THREE.Object3D
     let skeleton: THREE.Skeleton
@@ -343,14 +326,14 @@ async function boot_standalone_player (): Promise<void> {
           skinnedMeshes.push(obj as THREE.SkinnedMesh)
         }
       })
-      skeleton = skinnedMeshes[0]?.skeleton ?? create_fallback_procedural_rig(actorDef.actorId).skeleton
+      if (skinnedMeshes.length === 0) throw new Error(`Actor "${actorDef.actorId}" has no skinned mesh.`)
+      skeleton = new THREE.Skeleton(Array.from(collect_skin_bones(skinnedMeshes)))
     } else {
-      const rigIdentity = project.rigs.find((r) => r.rigId === actorDef.rigId) ?? project.rigs[0]
+      const rigIdentity = project.rigs.find((r) => r.rigId === actorDef.rigId)
       if (rigIdentity !== undefined && rigIdentity.bones.length > 0) {
         skeleton = build_skeleton_from_identity(rigIdentity)
         const group = new THREE.Group()
-        const rootBone = skeleton.bones.find((b) => b.parent === null) ?? skeleton.bones[0]
-        if (rootBone !== undefined) group.add(rootBone)
+        for (const root of skeleton.bones.filter((bone) => bone.parent === null)) group.add(root)
         visualRoot = group
       } else {
         const proc = create_fallback_procedural_rig(actorDef.actorId)
@@ -378,23 +361,25 @@ async function boot_standalone_player (): Promise<void> {
 
     const rigMeta = project.rigs.find((r) => r.rigId === actorDef.rigId)
     const registry = new RigIdentityRegistry(actorDef.rigId, rigMeta?.skeletonType ?? 'human')
-    registry.register_skeleton(skeleton, skinnedMeshes)
+    registry.register_skeleton(skeleton, skinnedMeshes, rigMeta)
+    if (registry.get_pending_reviews().length > 0) {
+      throw new Error(`Actor "${actorDef.actorId}" has unresolved bone identities.`)
+    }
 
     const rigProfile = build_actor_rig_profile(project, actorDef, skeleton, registry)
-    const sourceRigProfile = project.rigProfiles.find((p) => p.rigId === actorDef.rigId) ?? project.rigProfiles[0]
+    const sourceRigProfile = project.rigProfiles.find((p) => p.rigId === actorDef.rigId)
 
     // Filter attachment anchors to those resolvable on this actor's skeleton
     const equipment = new EquipmentManager()
     const validAnchors = project.attachments.filter((anc) =>
-      registry.get_bone_by_id(anc.parentBoneId) !== undefined ||
-      skeleton.bones.some((b) => b.name === anc.exportBoneName)
+      attachment_rig_id(project, anc) === actorDef.rigId &&
+      (registry.get_bone_by_id(anc.parentBoneId) !== undefined ||
+        skeleton.bones.some((b) => b.name === anc.exportBoneName))
     )
     equipment.set_anchors(validAnchors)
 
     const actorCombat =
-      project.combatProfiles.find((c) => c.profileId === actorDef.combatProfileId) ??
-      project.combatProfiles.find((c) => c.rigId === actorDef.rigId) ??
-      project.combatProfiles[0]
+      project.combatProfiles.find((c) => c.profileId === actorDef.combatProfileId && c.rigId === actorDef.rigId)
 
     const fallbackPelvisId = rigProfile.pelvisBoneId || (registry.get_bone_id(skeleton.bones[0]) ?? 'root')
     const safeCombatProfile: CombatProfile = actorCombat ?? {
@@ -462,7 +447,7 @@ async function boot_standalone_player (): Promise<void> {
     // Resolve actor-specific secondary motion profile
     const matchingSecondary: SecondaryMotionProfile =
       project.secondaryMotionProfiles.find((sp) =>
-        sp.chains.some((c) => c.boneIds.every((id) => registry.get_bone_by_id(id) !== undefined))
+        secondary_rig_id(project, sp) === actorDef.rigId
       ) ?? {
         profileId: `sec_${actorDef.actorId}`,
         solverVersion: 'kawaii-ts/1.0.0',
@@ -477,13 +462,18 @@ async function boot_standalone_player (): Promise<void> {
       actorDef,
       charAsset,
       loadedChar?.animations ?? [],
-      extraAnimAssets
+      extraAnimAssets,
+      registry
     )
+    for (const action of actorCombat?.actions ?? []) {
+      if (!clipMap.has(action.clipId)) throw new Error(`Actor "${actorDef.actorId}" cannot bind action clip "${action.clipId}".`)
+    }
     totalClipsLoaded += clipMap.size
 
     const clipIdSet = new Set(clipMap.keys())
     const contactTracks = map_contact_tracks_for_profile(
-      project.contactTracks,
+      project.contactTracks.filter((track) => resolve_rig_owner(project, track.rigId,
+        project.clips.filter((clip) => clip.clipId === track.clipId).flatMap((clip) => clip_rig_id(project, clip) ?? [])) === actorDef.rigId),
       sourceRigProfile,
       rigProfile,
       clipIdSet

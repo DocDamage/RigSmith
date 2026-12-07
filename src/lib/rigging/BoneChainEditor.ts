@@ -434,6 +434,10 @@ export class BoneChainEditor {
     meshes: SkinnedMesh[],
     registry: RigIdentityRegistry
   ): void {
+    const originalBones = new Set(snapshot.bones.map((entry) => entry.bone))
+    for (const bone of skeleton.bones) {
+      if (!originalBones.has(bone)) bone.removeFromParent()
+    }
     for (const entry of snapshot.bones) {
       entry.bone.parent?.remove(entry.bone)
     }

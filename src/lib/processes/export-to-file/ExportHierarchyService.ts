@@ -1,4 +1,4 @@
-import { type Bone, type Object3D, type Scene, type Skeleton, type SkinnedMesh } from 'three'
+import { type Bone, Group, type Object3D, Scene, Skeleton, type SkinnedMesh } from 'three'
 
 /**
  * Works out which objects have to be moved into the export scene.
@@ -12,6 +12,44 @@ import { type Bone, type Object3D, type Scene, type Skeleton, type SkinnedMesh }
  * report that as "/skins/0/joints/null: failed to find index (null)".
  */
 export class ExportHierarchyService {
+  public static clone_character_scene (meshes: SkinnedMesh[]): Scene {
+    const scene = new Scene()
+    const selected = new Set<Object3D>(meshes)
+    for (const mesh of meshes) for (const bone of mesh.skeleton.bones) selected.add(bone)
+    const clones = new Map<Object3D, Object3D>()
+    const clone_node = (object: Object3D): Object3D => {
+      const existing = clones.get(object)
+      if (existing !== undefined) return existing
+      // An unselected skinned mesh can still be a transform ancestor of a selected joint.
+      const clone = (object as SkinnedMesh).isSkinnedMesh && !selected.has(object)
+        ? new Group().copy(object, false)
+        : object.clone(false)
+      clones.set(object, clone)
+      const parent = object.parent
+      const parentClone = parent === null || (parent as Scene).isScene ? scene : clone_node(parent)
+      parentClone.add(clone)
+      return clone
+    }
+    const clone_props = (object: Object3D): void => {
+      for (const child of object.children) {
+        if ((child as Bone).isBone || (child as SkinnedMesh).isSkinnedMesh) continue
+        clone_node(child)
+        clone_props(child)
+      }
+    }
+    for (const object of selected) {
+      clone_node(object)
+      clone_props(object)
+    }
+    for (const mesh of meshes) {
+      const clone = clones.get(mesh) as SkinnedMesh
+      const bones = mesh.skeleton.bones.map((bone) => clones.get(bone) as Bone)
+      clone.bind(new Skeleton(bones, mesh.skeleton.boneInverses.map((matrix) => matrix.clone())), mesh.bindMatrix)
+    }
+    scene.updateMatrixWorld(true)
+    return scene
+  }
+
   /**
    * @param skinned_meshes the meshes being exported
    * @param skeleton_only true when only the bone hierarchy should be exported

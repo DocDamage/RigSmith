@@ -22,6 +22,8 @@ export interface TailBuildOptions {
 
 export interface TopologySnapshot {
   label: string
+  skeletonBones: Bone[]
+  skeletonInverses: Matrix4[]
   bones: Array<{
     bone: Bone
     parent: Bone | null
@@ -400,6 +402,8 @@ export class TailBuilder {
 
     return {
       label,
+      skeletonBones: [...skeleton.bones],
+      skeletonInverses: skeleton.boneInverses.map((matrix) => matrix.clone()),
       bones: Array.from(allBones).map((bone) => ({
         bone,
         parent: bone.parent instanceof Bone ? bone.parent : null,
@@ -429,6 +433,10 @@ export class TailBuilder {
     meshes: SkinnedMesh[],
     registry: RigIdentityRegistry
   ): void {
+    const originalBones = new Set(snapshot.bones.map((entry) => entry.bone))
+    for (const bone of skeleton.bones) {
+      if (!originalBones.has(bone)) bone.removeFromParent()
+    }
     for (const entry of snapshot.bones) {
       entry.bone.parent?.remove(entry.bone)
     }
@@ -441,8 +449,8 @@ export class TailBuilder {
       }
     }
 
-    skeleton.bones = snapshot.meshSkinBindings[0]?.skeletonBones.slice() ?? snapshot.bones.map((b) => b.bone)
-    skeleton.boneInverses = snapshot.meshSkinBindings[0]?.boneInverses.map((m) => m.clone()) ?? []
+    skeleton.bones = [...snapshot.skeletonBones]
+    skeleton.boneInverses = snapshot.skeletonInverses.map((matrix) => matrix.clone())
     skeleton.bones.forEach((b) => { b.updateMatrixWorld(true) })
 
     for (const binding of snapshot.meshSkinBindings) {

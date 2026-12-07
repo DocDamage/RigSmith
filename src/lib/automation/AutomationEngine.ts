@@ -57,11 +57,11 @@ const ORDERED_STAGES: AutomationStageId[] = [
   'export-outputs'
 ]
 
-export function compute_content_hash (input: string): string {
+export function compute_content_hash (input: string | Uint8Array): string {
   // Deterministic FNV-1a 32-bit hash for client-side provenance without Node crypto
   let hash = 0x811c9dc5
   for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i)
+    hash ^= typeof input === 'string' ? input.charCodeAt(i) : input[i]
     hash = Math.imul(hash, 0x01000193) >>> 0
   }
   return hash.toString(16).padStart(8, '0')

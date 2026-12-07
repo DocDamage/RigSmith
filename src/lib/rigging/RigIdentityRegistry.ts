@@ -1,4 +1,4 @@
-import { type Bone, type Skeleton, type SkinnedMesh } from 'three'
+import { Bone, type Skeleton, type SkinnedMesh } from 'three'
 import {
   type BoneIdentityRecord,
   type RigIdentityData,
@@ -17,16 +17,38 @@ function read_bone_transform (bone: Bone): TransformData {
   }
 }
 
+export function collect_skin_bones (meshes: SkinnedMesh[]): Set<Bone> {
+  const bones = new Set<Bone>()
+  for (const mesh of meshes) {
+    for (const joint of mesh.skeleton.bones) {
+      let bone: Bone | null = joint
+      while (bone !== null && !bones.has(bone)) {
+        bones.add(bone)
+        bone = bone.parent instanceof Bone ? bone.parent : null
+      }
+    }
+  }
+  return bones
+}
+
 /**
  * Maintains stable persistent identities for rigs, bones, and per-mesh skin bindings.
  * Runtime Three.js UUIDs and raw joint array indices are never used as persistent IDs.
  */
+export interface BoneIdentityReview {
+  bone: Bone
+  duplicateId?: string
+  candidates: Array<{ boneId: string, name: string, confidence: number }>
+}
+
 export class RigIdentityRegistry {
   private readonly rigId: string
   private readonly skeletonType: string
   private readonly boneToId = new Map<Bone, string>()
   private readonly idToBone = new Map<string, Bone>()
   private readonly exportNameMap = new Map<string, string>()
+  private reviews: BoneIdentityReview[] = []
+  private readonly decisions = new WeakMap<Bone, string>()
   private readonly skinBindings = new Map<string, SkinBindingIdentityRecord>()
 
   constructor (rigId: string = `rig_${Math.random().toString(36).slice(2, 10)}`, skeletonType: string = 'custom') {
@@ -43,162 +65,126 @@ export class RigIdentityRegistry {
     skinnedMeshes: SkinnedMesh[] = [],
     savedRigData?: RigIdentityData
   ): RigIdentityData {
-    const weightedBoneSet = this.collect_weighted_bones(skinnedMeshes)
-    const boneSet = new Set<Bone>(skeleton.bones)
+    const influence = this.collect_bone_influence(skinnedMeshes)
+    const allBones = Array.from(new Set([...skeleton.bones, ...collect_skin_bones(skinnedMeshes)]))
+    const boneSet = new Set(allBones)
+    const savedById = new Map((savedRigData?.bones ?? []).map((b) => [b.boneId, b]))
+    const previousIds = new Map(Array.from(this.boneToId).filter(([bone]) => !this.reviews.some((review) => review.bone === bone)))
+    this.boneToId.clear()
+    this.idToBone.clear()
+    this.reviews = []
 
-    const savedById = new Map<string, BoneIdentityRecord>(
-      (savedRigData?.bones ?? []).map((b) => [b.boneId, b])
-    )
-    const claimedSavedIds = new Set<string>()
-    for (const bone of skeleton.bones) {
-      const existingId = typeof bone.userData?.[BONE_ID_USERDATA_KEY] === 'string'
-        ? bone.userData[BONE_ID_USERDATA_KEY] as string
-        : this.boneToId.get(bone)
-      if (existingId !== undefined && savedById.has(existingId)) {
-        claimedSavedIds.add(existingId)
+    const assign = (bone: Bone, id: string): void => {
+      if (this.idToBone.has(id)) throw new Error(`Duplicate bone identity "${id}" in rig "${this.rigId}".`)
+      this.boneToId.set(bone, id)
+      this.idToBone.set(id, bone)
+    }
+    const claims = new Map<string, Bone[]>()
+    for (const bone of allBones) {
+      const confirmed = this.decisions.get(bone)
+      if (confirmed !== undefined) {
+        assign(bone, confirmed)
+        continue
       }
+      const id = previousIds.get(bone) ?? bone.userData[BONE_ID_USERDATA_KEY]
+      if (typeof id === 'string') claims.set(id, [...(claims.get(id) ?? []), bone])
+    }
+    const disputed = new Map<Bone, string>()
+    for (const [id, bones] of claims) {
+      if (bones.length === 1 && !this.idToBone.has(id)) assign(bones[0], id)
+      else for (const bone of bones) disputed.set(bone, id)
     }
 
-    const resolve_saved_match = (bone: Bone): BoneIdentityRecord | undefined => {
-      if (savedRigData === undefined) return undefined
-      const parentBone = bone.parent !== null && boneSet.has(bone.parent as Bone) ? (bone.parent as Bone) : null
-      const parentName = parentBone?.name ?? null
-
-      // Pass 1: Match by exportNameMap / saved exportName / saved name (preferring matching parent name)
-      const nameMatches = savedRigData.bones.filter((rec) => {
-        if (claimedSavedIds.has(rec.boneId)) return false
-        const mappedExport = savedRigData.exportNameMap?.[rec.boneId] ?? rec.exportName ?? rec.name
-        return mappedExport === bone.name || rec.name === bone.name
-      })
-      if (nameMatches.length > 0) {
-        const withParent = nameMatches.find((rec) => {
-          const savedParent = rec.parentBoneId !== null ? savedById.get(rec.parentBoneId) : undefined
-          return (savedParent?.name ?? null) === parentName
-        })
-        return withParent ?? nameMatches[0]
-      }
-
-      // Pass 2: Topology + rest-local position fallback for bones renamed in reimported GLBs
-      const parentId = parentBone !== null ? (this.boneToId.get(parentBone) ?? null) : null
-      let bestRec: BoneIdentityRecord | undefined
-      let bestDist = 1e-3
-      for (const rec of savedRigData.bones) {
-        if (claimedSavedIds.has(rec.boneId)) continue
-        if (parentId !== null && rec.parentBoneId !== parentId) continue
-        const dx = rec.restLocalTransform.position[0] - bone.position.x
-        const dy = rec.restLocalTransform.position[1] - bone.position.y
-        const dz = rec.restLocalTransform.position[2] - bone.position.z
-        const dist = Math.hypot(dx, dy, dz)
-        if (dist < bestDist) {
-          bestDist = dist
-          bestRec = rec
-        }
-      }
-      return bestRec
+    const savedChildren = new Map<string, BoneIdentityRecord[]>()
+    for (const record of savedById.values()) {
+      if (record.parentBoneId === null) continue
+      const children = savedChildren.get(record.parentBoneId) ?? []
+      children.push(record)
+      savedChildren.set(record.parentBoneId, children)
     }
-
-    // Process bones in parent-before-child order so Pass 2 can always resolve parentId
-    const orderedForRegistration = [...skeleton.bones].sort((a, b) => {
-      const depth = (node: Bone): number => {
-        let d = 0
-        let p = node.parent
-        while (p !== null && boneSet.has(p as Bone) && d < 64) {
-          d++
-          p = p.parent
+    const pending = new Set(allBones.filter((bone) => !this.boneToId.has(bone)))
+    while (pending.size > 0) {
+      const siblings = Array.from(pending).filter((bone) => !pending.has(bone.parent as Bone))
+      const ranked = new Map(siblings.map((bone) => {
+        const parent = boneSet.has(bone.parent as Bone) ? bone.parent as Bone : null
+        const parentId = parent === null ? null : this.boneToId.get(parent)
+        const transform = read_bone_transform(bone)
+        const children = bone.children.filter((child) => boneSet.has(child as Bone)) as Bone[]
+        const childLengths = children.map((child) => child.position.length()).sort((a, b) => a - b)
+        const duplicate = disputed.get(bone)
+        const candidates = Array.from(savedById.values()).filter((record) => !this.idToBone.has(record.boneId))
+          .flatMap((record) => {
+            const nameMatches = [record.name, record.exportName, savedRigData?.exportNameMap[record.boneId]].includes(bone.name)
+            const parentMatches = record.parentBoneId === parentId
+            const rest = record.restLocalTransform
+            const distance = Math.hypot(...rest.position.map((value, i) => value - transform.position[i]))
+            if (!nameMatches && distance >= 1e-3 && disputed.get(bone) !== record.boneId) return []
+            const rotation = Math.min(1, Math.abs(rest.rotation.reduce((sum, value, i) => sum + value * transform.rotation[i], 0)))
+            const scale = Math.max(0, 1 - Math.hypot(...rest.scale.map((value, i) => value - transform.scale[i])))
+            const position = Math.max(0, 1 - distance / 1e-3)
+            const lengths = (savedChildren.get(record.boneId) ?? []).map((child) => Math.hypot(...child.restLocalTransform.position)).sort((a, b) => a - b)
+            const neighbors = lengths.length === childLengths.length
+              ? Math.max(0, 1 - lengths.reduce((sum, length, i) => sum + Math.abs(length - childLengths[i]) / Math.max(length, childLengths[i], 1e-3), 0) / Math.max(1, lengths.length))
+              : 0
+            const length = Math.max(0, 1 - Math.abs(Math.hypot(...rest.position) - bone.position.length()) / Math.max(Math.hypot(...rest.position), bone.position.length(), 1e-3))
+            const currentInfluence = influence.get(bone) ?? 0
+            const weight = record.meshInfluence === undefined ? 0.5 : 1 - Math.abs(record.meshInfluence - currentInfluence) / Math.max(record.meshInfluence, currentInfluence, 1e-6)
+            const confidence = 0.30 * Number(parentMatches) + 0.20 * Number(nameMatches) +
+              0.20 * position + 0.07 * rotation + 0.04 * scale + 0.08 * neighbors + 0.05 * length + 0.06 * weight
+            return [{ boneId: record.boneId, name: record.name, confidence }]
+          })
+        if (duplicate !== undefined && !this.idToBone.has(duplicate) && !savedById.has(duplicate)) {
+          candidates.push({ boneId: duplicate, name: 'Existing embedded identity', confidence: 0 })
         }
-        return d
-      }
-      return depth(a) - depth(b)
-    })
-
-    // Assign stable IDs first so parentBoneId lookups always succeed
-    orderedForRegistration.forEach((bone) => {
-      const index = skeleton.bones.indexOf(bone)
-      let boneId = typeof bone.userData?.[BONE_ID_USERDATA_KEY] === 'string'
-        ? bone.userData[BONE_ID_USERDATA_KEY] as string
-        : this.boneToId.get(bone)
-
-      if (boneId === undefined) {
-        const matched = resolve_saved_match(bone)
-        if (matched !== undefined) {
-          boneId = matched.boneId
-          claimedSavedIds.add(boneId)
-          if (bone.userData?.[BONE_ROLE_USERDATA_KEY] === undefined && matched.role !== 'deforming') {
-            bone.userData[BONE_ROLE_USERDATA_KEY] = matched.role
-          }
+        candidates.sort((a, b) => b.confidence - a.confidence)
+        return [bone, candidates] as const
+      }))
+      for (const [bone, candidates] of ranked) {
+        pending.delete(bone)
+        const best = candidates[0]
+        const contested = best !== undefined && Array.from(ranked).some(([other, options]) =>
+          other !== bone && options.some((candidate) => candidate.boneId === best.boneId &&
+            candidate.confidence >= best.confidence - 0.1 && candidate.confidence >= (options[0]?.confidence ?? 0) - 0.1))
+        if (!disputed.has(bone) && best !== undefined && best.confidence >= 0.72 &&
+          best.confidence - (candidates[1]?.confidence ?? 0) >= 0.1 && !contested &&
+          !this.idToBone.has(best.boneId)) {
+          assign(bone, best.boneId)
         } else {
-          boneId = this.create_stable_bone_id(bone.name, index)
+          const reserved = new Set([...savedById.keys(), ...claims.keys()])
+          assign(bone, this.create_stable_bone_id(bone.name, allBones.indexOf(bone), reserved))
+          if (best !== undefined || disputed.has(bone)) {
+            this.reviews.push({ bone, candidates, duplicateId: disputed.get(bone) })
+          }
         }
       }
+    }
 
-      bone.userData[BONE_ID_USERDATA_KEY] = boneId
-      this.boneToId.set(bone, boneId)
-      this.idToBone.set(boneId, bone)
-
-      const savedExport = savedRigData?.exportNameMap?.[boneId]
-      if (!this.exportNameMap.has(boneId)) {
-        this.exportNameMap.set(boneId, savedExport ?? bone.name)
+    const previousExportNames = new Map(this.exportNameMap)
+    this.exportNameMap.clear()
+    for (const [bone, id] of this.boneToId) {
+      const saved = savedById.get(id)
+      if (!this.reviews.some((review) => review.bone === bone)) bone.userData[BONE_ID_USERDATA_KEY] = id
+      if (saved !== undefined && bone.userData[BONE_ROLE_USERDATA_KEY] === undefined) {
+        bone.userData[BONE_ROLE_USERDATA_KEY] = saved.role
       }
-    })
+      this.exportNameMap.set(id, previousExportNames.get(id) ?? savedRigData?.exportNameMap[id] ?? saved?.exportName ?? bone.name)
+    }
+    this.register_skins(skinnedMeshes, savedRigData?.skins ?? [], this.reviews.length === 0)
 
-    // Record per-mesh skin bindings independently (preserving each mesh's joint ordering)
-    this.skinBindings.clear()
-    skinnedMeshes.forEach((mesh, meshIdx) => {
-      const savedSkin = savedRigData?.skins?.[meshIdx]
-      const skinId = typeof mesh.userData?.m2mSkinId === 'string'
-        ? mesh.userData.m2mSkinId as string
-        : savedSkin?.skinId ?? `skin_${meshIdx}_${mesh.name.replace(/\s+/g, '_') || 'mesh'}`
-      mesh.userData.m2mSkinId = skinId
-
-      const jointBoneIds = mesh.skeleton.bones.map((bone, idx) => {
-        const directId = this.boneToId.get(bone)
-        if (directId !== undefined) {
-          return directId
-        }
-        const byNameOrSaved = resolve_saved_match(bone)
-        if (byNameOrSaved !== undefined) {
-          claimedSavedIds.add(byNameOrSaved.boneId)
-          bone.userData[BONE_ID_USERDATA_KEY] = byNameOrSaved.boneId
-          this.boneToId.set(bone, byNameOrSaved.boneId)
-          this.idToBone.set(byNameOrSaved.boneId, bone)
-          return byNameOrSaved.boneId
-        }
-        const existingBone = this.find_bone_by_name_or_id(bone.name)
-        if (existingBone !== undefined) {
-          const existingId = this.boneToId.get(existingBone)!
-          bone.userData[BONE_ID_USERDATA_KEY] = existingId
-          this.boneToId.set(bone, existingId)
-          return existingId
-        }
-        const assigned = this.create_stable_bone_id(bone.name, idx)
-        bone.userData[BONE_ID_USERDATA_KEY] = assigned
-        this.boneToId.set(bone, assigned)
-        this.idToBone.set(assigned, bone)
-        this.exportNameMap.set(assigned, bone.name)
-        return assigned
-      })
-
-      this.skinBindings.set(skinId, {
-        skinId,
-        meshName: mesh.name || `SkinnedMesh_${meshIdx}`,
-        jointBoneIds,
-        inverseBindMatricesCount: mesh.skeleton.boneInverses.length
-      })
-    })
-
-    const bones: BoneIdentityRecord[] = skeleton.bones.map((bone) => {
+    const bones: BoneIdentityRecord[] = allBones.map((bone) => {
       const boneId = this.boneToId.get(bone)!
       const parentBone = bone.parent !== null && boneSet.has(bone.parent as Bone)
         ? bone.parent as Bone
         : null
       const parentBoneId = parentBone !== null ? (this.boneToId.get(parentBone) ?? null) : null
-      const role = this.resolve_bone_role(bone, weightedBoneSet.has(bone))
+      const role = this.resolve_bone_role(bone, influence.has(bone))
 
       return {
         boneId,
         name: bone.name,
         parentBoneId,
         role,
+        meshInfluence: influence.get(bone) ?? 0,
         restLocalTransform: read_bone_transform(bone),
         exportName: this.exportNameMap.get(boneId)
       }
@@ -224,6 +210,10 @@ export class RigIdentityRegistry {
 
   public get_bone_by_id (boneId: string): Bone | undefined {
     return this.idToBone.get(boneId)
+  }
+
+  public get_registered_bones (): Bone[] {
+    return Array.from(this.idToBone.values())
   }
 
   public find_bone_by_name_or_id (query: string): Bone | undefined {
@@ -298,24 +288,84 @@ export class RigIdentityRegistry {
     return 'deforming'
   }
 
-  private collect_weighted_bones (skinnedMeshes: SkinnedMesh[]): Set<Bone> {
-    const weighted = new Set<Bone>()
-    for (const mesh of skinnedMeshes) {
+  public get_pending_reviews (): readonly BoneIdentityReview[] {
+    return this.reviews
+  }
+
+  public reconcile (bone: Bone, savedId: string | null): boolean {
+    const review = this.reviews.find((entry) => entry.bone === bone)
+    if (review === undefined) return false
+    if (savedId !== null && (!review.candidates.some((candidate) => candidate.boneId === savedId) ||
+      this.idToBone.has(savedId) || this.reviews.some((entry) => this.decisions.get(entry.bone) === savedId))) return false
+    this.decisions.set(bone, savedId ?? this.boneToId.get(bone)!)
+    return true
+  }
+
+  private register_skins (meshes: SkinnedMesh[], saved: SkinBindingIdentityRecord[], persist: boolean): void {
+    this.skinBindings.clear()
+    const reserved = new Set(saved.map((skin) => skin.skinId))
+    const bindings = meshes.map((mesh) => {
+      const position = mesh.geometry.getAttribute('position')
+      const index = mesh.geometry.index
+      const jointBoneIds = mesh.skeleton.bones.map((bone) => this.boneToId.get(bone)!)
+      let topologyHash = 0x811c9dc5
+      // Hash connectivity while tolerating glTF's choice of integer component type.
+      if (index !== null) {
+        for (let i = 0; i < index.count; i++) topologyHash = Math.imul(topologyHash ^ index.getX(i), 0x01000193)
+      }
+      const meshTopology = position === undefined ? undefined : `${position.count}:${index?.count ?? 0}:${topologyHash >>> 0}`
+      return { mesh, jointBoneIds, meshTopology, existingId: mesh.userData.m2mSkinId as string | undefined }
+    })
+    const exact = new Set(bindings.flatMap(({ existingId }) => typeof existingId === 'string' ? [existingId] : []))
+    const matches = bindings.map(({ mesh, jointBoneIds, meshTopology }) => {
+      const joints = new Set(jointBoneIds)
+      return saved.filter((skin) => !exact.has(skin.skinId) &&
+        skin.jointBoneIds.length === jointBoneIds.length &&
+        skin.jointBoneIds.every((id) => joints.has(id)) &&
+        (skin.meshName === mesh.name || (meshTopology !== undefined && skin.meshTopology === meshTopology)))
+        .map((skin) => ({ skin, score: Number(skin.meshName === mesh.name) * 2 + Number(meshTopology !== undefined && skin.meshTopology === meshTopology) }))
+        .sort((a, b) => b.score - a.score)
+    })
+    bindings.forEach(({ mesh, jointBoneIds, meshTopology, existingId }, index) => {
+      const best = matches[index][0]
+      let skinId = typeof existingId === 'string' && bindings.filter((entry) => entry.existingId === existingId).length === 1
+        ? existingId
+        : undefined
+      if (skinId === undefined && best !== undefined && best.score > (matches[index][1]?.score ?? 0) &&
+        !matches.some((options, i) => i !== index && options.some((candidate) =>
+          candidate.skin.skinId === best.skin.skinId && candidate.score >= best.score))) {
+        skinId = best.skin.skinId
+      }
+      if (skinId === undefined) {
+        const base = `skin_${mesh.name.replace(/[^a-z0-9]+/gi, '_') || 'mesh'}`
+        skinId = base
+        let suffix = 1
+        while (reserved.has(skinId) || exact.has(skinId) || this.skinBindings.has(skinId)) skinId = `${base}_${suffix++}`
+      }
+      if (persist) mesh.userData.m2mSkinId = skinId
+      mesh.userData.m2mRigId = this.rigId
+      this.skinBindings.set(skinId, {
+        skinId,
+        meshName: mesh.name,
+        meshTopology,
+        jointBoneIds,
+        inverseBindMatricesCount: mesh.skeleton.boneInverses.length
+      })
+    })
+  }
+
+  private collect_bone_influence (meshes: SkinnedMesh[]): Map<Bone, number> {
+    const weighted = new Map<Bone, number>()
+    for (const mesh of meshes) {
       const skinIndex = mesh.geometry.getAttribute('skinIndex')
       const skinWeight = mesh.geometry.getAttribute('skinWeight')
-      if (skinIndex === undefined || skinWeight === undefined) {
-        continue
-      }
-      const bones = mesh.skeleton.bones
+      if (skinIndex === undefined || skinWeight === undefined) continue
       for (let v = 0; v < skinIndex.count; v++) {
         for (let slot = 0; slot < 4; slot++) {
-          const w = skinWeight.getComponent(v, slot)
-          if (w > 1e-4) {
-            const idx = Math.round(skinIndex.getComponent(v, slot))
-            const bone = bones[idx]
-            if (bone !== undefined) {
-              weighted.add(bone)
-            }
+          const weight = skinWeight.getComponent(v, slot)
+          const bone = mesh.skeleton.bones[Math.round(skinIndex.getComponent(v, slot))]
+          if (bone !== undefined && weight > 1e-4) {
+            weighted.set(bone, (weighted.get(bone) ?? 0) + weight / skinIndex.count)
           }
         }
       }
@@ -323,16 +373,12 @@ export class RigIdentityRegistry {
     return weighted
   }
 
-  private create_stable_bone_id (boneName: string, fallbackIndex: number): string {
+  private create_stable_bone_id (boneName: string, fallbackIndex: number, reserved: Set<string>): string {
     const sanitized = boneName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')
     const base = sanitized.length > 0 ? `bone_${sanitized}` : `bone_${fallbackIndex}`
-    if (!this.idToBone.has(base)) {
-      return base
-    }
+    let id = base
     let suffix = 1
-    while (this.idToBone.has(`${base}_${suffix}`)) {
-      suffix++
-    }
-    return `${base}_${suffix}`
+    while (reserved.has(id) || this.idToBone.has(id)) id = `${base}_${suffix++}`
+    return id
   }
 }

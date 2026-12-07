@@ -5,10 +5,15 @@ import { Document, WebIO } from '@gltf-transform/core'
 import JSZip from 'jszip'
 import { chromium } from 'playwright-core'
 import { describe, expect, it } from 'vitest'
+import { type SkinnedMesh } from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { UniversalExportCenter } from '../lib/asset-validation/UniversalExportCenter.ts'
 import { PortablePlayerPackager } from '../lib/project/PortablePlayerPackager.ts'
 import { ProjectArchive } from '../lib/project/ProjectArchive.ts'
 import { create_default_motion_project } from '../lib/project/ProjectSchema.ts'
 import { create_default_test_obstacles } from '../lib/playtest/PlaytestRunner.ts'
+import { RigCapabilityMapper } from '../lib/rigging/RigCapabilityMapper.ts'
+import { RigIdentityRegistry } from '../lib/rigging/RigIdentityRegistry.ts'
 
 function find_browser_executable (): string | null {
   const candidates = [
@@ -193,7 +198,7 @@ describe('Standalone Player End-to-End Browser Verification', () => {
         limbId: 'limb_left_leg',
         timeDomain: 'source-seconds',
         interpretation: 'stationary',
-        intervals: [{ intervalId: 'iv_h', startTime: 0, endTime: 0.5, confidence: 1, source: 'manual', locked: true }],
+        intervals: [{ intervalId: 'iv_h', startTime: 0, endTime: 0.4, confidence: 1, source: 'manual', locked: true }],
         manualOverrides: [],
         detectionSettings: {
           entryHeightMeters: 0.08,
@@ -337,6 +342,18 @@ describe('Standalone Player End-to-End Browser Verification', () => {
       ['hero.glb', heroGlb],
       ['dragon.glb', dragonGlb]
     ])
+    for (const asset of project.assets) {
+      const gltf = await new GLTFLoader().parseAsync(new Uint8Array(assetBlobs.get(asset.path)!).buffer, '')
+      const meshes: SkinnedMesh[] = []
+      gltf.scene.traverse((object) => {
+        if ((object as SkinnedMesh).isSkinnedMesh) meshes.push(object as SkinnedMesh)
+      })
+      const skeleton = meshes[0].skeleton
+      const registry = new RigIdentityRegistry(asset.rigId)
+      project.rigs.push(registry.register_skeleton(skeleton, meshes))
+      project.rigProfiles.push(RigCapabilityMapper.build_profile(skeleton, registry))
+    }
+    project.contactTracks[0].limbId = project.rigProfiles[0].supportLimbs[0].limbId
 
     // Verify .m2m.zip save/reopen preserves both multi-character GLBs
     const archiveBytes = await ProjectArchive.pack(project, assetBlobs)
@@ -353,6 +370,30 @@ describe('Standalone Player End-to-End Browser Verification', () => {
       recordedInputs,
       assetBlobs
     })
+    const verified = await UniversalExportCenter.verify_exported_package({ preset: 'standalone-player', packageBytes: pkgBytes })
+    expect(verified.issues).toEqual([])
+
+    const invalid = structuredClone(project)
+    invalid.scenarios[0].actors[0].characterAssetId = 'asset_dragon'
+    invalid.combatProfiles[0].hurtboxes[0].boneId = 'bone_claw_r'
+    invalid.combatProfiles[0].actions[0].clipId = 'clip_dragon_idle'
+    invalid.combatProfiles[0].actions[0].activeTraceWindows[0].traceId = 'missing_trace'
+    invalid.contactTracks[0].intervals[0].endTime = 1
+    invalid.wingProfiles = [{
+      rigId: 'rig_hero', wingId: 'wing_hero', side: 'left', shoulderBoneId: 'bone_claw_r',
+      elbowBoneId: null, wristBoneId: null, digitBoneIds: [], wingSpanMeters: 1, flapFrequencyHz: 1,
+      strokeAmplitudeRad: 0.4, upstrokeFoldRatio: 0.5, fingerSpreadAmount: 0, membraneTension: 0.5,
+      tipFollowThroughLag: 0, bodyBobMeters: 0, flightMode: 'flap'
+    }]
+    invalid.animationStacks = [{ rigId: 'rig_hero', stackId: 'bad_stack', targetClipId: 'clip_dragon_idle', layers: [] }]
+    invalid.clips[1].name = 'Animation missing from GLB'
+    const invalidBytes = await PortablePlayerPackager.export_package(invalid, { assetBlobs })
+    const rejected = await UniversalExportCenter.verify_exported_package({ preset: 'standalone-player', packageBytes: invalidBytes })
+    expect(rejected.passed).toBe(false)
+    expect(rejected.issues.map((issue) => issue.code)).toEqual(expect.arrayContaining([
+      'UNRESOLVED_ACTOR_ASSET', 'UNRESOLVED_BONE_REF', 'UNRESOLVED_CLIP_REF', 'UNRESOLVED_ATTACK_TRACE',
+      'INVALID_CONTACT_TIME', 'UNBOUND_ACTOR_CLIP'
+    ]))
 
     const zip = await JSZip.loadAsync(pkgBytes)
     const filesMap = new Map<string, Uint8Array>()

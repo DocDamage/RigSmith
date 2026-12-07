@@ -57,6 +57,7 @@ export interface AnimationLayerDefinition {
 }
 
 export interface AnimationLayerStackData {
+  rigId?: string
   stackId: string
   targetClipId: string
   layers: AnimationLayerDefinition[]
