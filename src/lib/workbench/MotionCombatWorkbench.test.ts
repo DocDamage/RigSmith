@@ -130,12 +130,21 @@ describe('MotionCombatWorkbench integration fixes', () => {
     wb.mount()
     document.querySelector<HTMLButtonElement>('#m2m-workbench-toggle')?.click()
 
-    // #1 + #5: Anatomy Analyzer, Bone Chain Editor & Flight Cycle Generator
+    // #1 + #5: Anatomy Analyzer, Bone Chain Editor & Flight Cycle Gate (no root-bone fallback)
     document.querySelector<HTMLButtonElement>('#wb-analyze-anatomy')?.click()
     expect(wb.get_project().anatomyReports?.length).toBe(1)
     document.querySelector<HTMLButtonElement>('#wb-apply-anatomy')?.click()
     document.querySelector<HTMLButtonElement>('#wb-bone-extend')?.click()
     expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Extended')
+
+    // On a wingless character, Gen Flight Cycle refuses to animate root bone
+    document.querySelector<HTMLButtonElement>('#wb-gen-flight')?.click()
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('No wings detected or mapped')
+
+    // Mapping a non-root wing root bone explicitly allows flight generation
+    const wingSelect = document.querySelector<HTMLSelectElement>('#wb-wing-left-bone')!
+    wingSelect.value = 'hand_r'
+    wingSelect.dispatchEvent(new Event('change'))
     document.querySelector<HTMLButtonElement>('#wb-gen-flight')?.click()
     expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Generated "flight_flap"')
 
@@ -169,9 +178,125 @@ describe('MotionCombatWorkbench integration fixes', () => {
     document.querySelector<HTMLButtonElement>('#wb-studio-proportions')?.click()
     expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Strike height')
 
-    // #10: Universal Export Inspection
+    // #10: Universal Export Inspection + Validated Export Execution
     document.querySelector<HTMLButtonElement>('[data-wb-tab="auto"]')?.click()
     document.querySelector<HTMLButtonElement>('#wb-inspect-export')?.click()
     expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('standalone-player inspection READY')
+  })
+
+  it('hydrates project state on set_project without clobbering on sync, persists multi-clip stacks, and drives MotionRuntime via Motion Matching', async () => {
+    document.body.innerHTML = ''
+    let currentClipId = 'walk'
+    const scene = new Scene()
+    const root = new Bone(); root.name = 'root'
+    const pelvis = new Bone(); pelvis.name = 'pelvis'; pelvis.position.set(0, 1.0, 0); root.add(pelvis)
+    const thighL = new Bone(); thighL.name = 'thigh_l'; thighL.position.set(0.15, 0, 0); pelvis.add(thighL)
+    const shinL = new Bone(); shinL.name = 'shin_l'; shinL.position.set(0, -0.45, 0); thighL.add(shinL)
+    const footL = new Bone(); footL.name = 'foot_l'; footL.position.set(0, -0.45, 0); shinL.add(footL)
+    const handR = new Bone(); handR.name = 'hand_r'; handR.position.set(-0.25, 0.25, 0.2); pelvis.add(handR)
+    root.updateMatrixWorld(true)
+
+    const bones = [root, pelvis, thighL, shinL, footL, handR]
+    const skeleton = new Skeleton(bones)
+    const geo = new BufferGeometry()
+    geo.setAttribute('position', new Float32BufferAttribute([0, 1.0, 0, 0, 0.9, -0.5], 3))
+    geo.setAttribute('skinIndex', new Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0], 4))
+    geo.setAttribute('skinWeight', new Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0], 4))
+    const skinnedMesh = new SkinnedMesh(geo, new MeshBasicMaterial())
+    skinnedMesh.bind(skeleton)
+
+    const walkClip = new AnimationClip('walk', 0.8, [
+      new QuaternionKeyframeTrack('thigh_l.quaternion', [0, 0.4, 0.8], [0, 0, 0, 1, 0.2, 0, 0, 0.98, 0, 0, 0, 1])
+    ])
+    const turnClip = new AnimationClip('turn_run', 0.8, [
+      new QuaternionKeyframeTrack('pelvis.quaternion', [0, 0.4, 0.8], [0, 0, 0, 1, 0, 0.5, 0, 0.866, 0, 0.7, 0, 0.714])
+    ])
+    const clips = new Map<string, AnimationClip>([['walk', walkClip], ['turn_run', turnClip]])
+
+    const wb = new MotionCombatWorkbench({
+      get_scene: () => scene,
+      get_active_skinned_meshes: () => [skinnedMesh],
+      get_active_clips: () => clips,
+      get_current_clip_id: () => currentClipId,
+      get_skeleton_type: () => 'human',
+      export_baked_clip: async () => {},
+      build_character_glb_bytes: async () => new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0])
+    })
+    wb.mount()
+    document.querySelector<HTMLButtonElement>('#m2m-workbench-toggle')?.click()
+
+    // Fix #4: Edit & bake stack for 'walk', then switch clip to 'turn_run' and bake -> BOTH preserved
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="editor"]')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-add-add-layer')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-bake-stack')?.click()
+
+    currentClipId = 'turn_run'
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="editor"]')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-add-upper-layer')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-bake-stack')?.click()
+
+    expect(wb.get_project().animationStacks?.length).toBe(2)
+    expect(wb.get_project().animationStacks?.map((s) => s.targetClipId).sort()).toEqual(['turn_run', 'walk'])
+
+    // Fix #1: Add a saved chain + serialize, then load into a fresh workbench & sync_from_host() -> nothing lost
+    const savedProject = JSON.parse(JSON.stringify(wb.get_project()))
+    savedProject.secondaryMotionProfiles[0].chains.push({
+      chainId: 'chain_saved_tail',
+      label: 'Saved Tail',
+      boneIds: ['bone_pelvis'],
+      terminalBoneId: null,
+      virtualEndOffset: [0, 0, -0.3],
+      role: 'cosmetic',
+      damping: 0.15,
+      stiffness: 0.35,
+      worldDamping: 0.1,
+      drag: 0.2,
+      gravity: [0, -0.4, 0],
+      wind: [0, 0, 0],
+      radiusMeters: 0.08,
+      maxAngleRadians: 1.2,
+      preserveSegmentLengths: true,
+      colliders: [],
+      resetOnTeleport: true,
+      deliberateActionBlendDown: true
+    })
+
+    const wb2 = new MotionCombatWorkbench({
+      get_scene: () => scene,
+      get_active_skinned_meshes: () => [skinnedMesh],
+      get_active_clips: () => clips,
+      get_current_clip_id: () => 'walk',
+      get_skeleton_type: () => 'human'
+    })
+    wb2.set_project(savedProject)
+    wb2.sync_from_host()
+    expect(wb2.get_project().secondaryMotionProfiles[0].chains).toHaveLength(1)
+    expect(wb2.get_project().secondaryMotionProfiles[0].chains[0].chainId).toBe('chain_saved_tail')
+    expect(wb2.get_project().animationStacks).toHaveLength(2)
+
+    // Fix #2: Enable Motion Matching locomotion mode in Test Mode and step with live movement + turn input
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="test"]')?.click()
+    const locoSelect = document.querySelector<HTMLSelectElement>('#wb-locomotion-mode')!
+    locoSelect.value = 'motion-matching'
+    locoSelect.dispatchEvent(new Event('change'))
+    document.querySelector<HTMLButtonElement>('#wb-test-move-turn')?.click()
+    const playerActor = wb.get_runtime().get_actor('actor_player')!
+    expect(playerActor.locomotionMode).toBe('motion-matching')
+    expect(playerActor.lastMotionMatchClipId).not.toBeNull()
+
+    // Fix #5: Validated export blocks broken attachment anchors
+    wb.get_project().attachments.push({
+      anchorId: 'anc_broken',
+      label: 'Broken Anchor',
+      parentAssetId: null,
+      parentBoneId: 'missing_bone_id',
+      localTransform: { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] },
+      semanticRole: 'custom',
+      exportBoneName: 'missing_bone_name',
+      space: 'bone-local',
+      units: 'meters'
+    })
+    await wb.run_validated_export('m2m-project')
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Export blocked')
   })
 })

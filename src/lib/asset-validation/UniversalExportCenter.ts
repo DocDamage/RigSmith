@@ -1,6 +1,9 @@
 import { type AnimationClip, type Skeleton, type SkinnedMesh } from 'three'
+import { PortablePlayerPackager } from '../project/PortablePlayerPackager.ts'
+import { ProjectArchive } from '../project/ProjectArchive.ts'
 import {
   type MotionProject,
+  type ReplayInputFrame,
   type RigCapabilityProfile
 } from '../project/ProjectSchema.ts'
 import { type RigIdentityRegistry } from '../rigging/RigIdentityRegistry.ts'
@@ -38,6 +41,17 @@ export interface UniversalExportInspectionReport {
   checklist: ExportChecklistItem[]
   boundary: ExportArtifactBoundary
   summary: string
+}
+
+export interface ValidatedExportExecutionResult {
+  executed: boolean
+  blocked: boolean
+  preset: UniversalExportPreset
+  report: UniversalExportInspectionReport
+  reason: string
+  bytes?: Uint8Array
+  filename?: string
+  mimeType?: string
 }
 
 /**
@@ -190,6 +204,105 @@ export class UniversalExportCenter {
       checklist,
       boundary,
       summary: `${options.preset} inspection ${readyToExport ? 'READY' : 'BLOCKED'} (score=${readinessScore}/100, portableBaked=yes, runtimeBehavior=${boundary.runtimeBehaviorData.included ? 'yes' : 'no'}).`
+    }
+  }
+
+  /**
+   * Unified validated export pipeline: enforces preflight & preset requirements
+   * before running the actual GLB, FBX, `.m2m.zip`, or standalone player export.
+   */
+  public static async execute_validated_export (options: {
+    preset: UniversalExportPreset
+    project: MotionProject
+    skinnedMeshes: SkinnedMesh[]
+    skeleton: Skeleton
+    registry: RigIdentityRegistry
+    clips: AnimationClip[]
+    profile?: RigCapabilityProfile
+    requireZeroWarnings?: boolean
+    exportBakedClip?: (format: 'glb' | 'fbx') => Promise<void>
+    buildAssetBlobs?: () => Promise<Map<string, Uint8Array>>
+    recordedInputs?: ReplayInputFrame[]
+  }): Promise<ValidatedExportExecutionResult> {
+    const report = this.inspect_for_export({
+      preset: options.preset,
+      project: options.project,
+      skinnedMeshes: options.skinnedMeshes,
+      skeleton: options.skeleton,
+      registry: options.registry,
+      clips: options.clips,
+      profile: options.profile
+    })
+
+    const hasWarningBlock = options.requireZeroWarnings === true &&
+      report.checklist.some((c) => !c.passed && c.severity === 'warning')
+
+    if (!report.readyToExport || hasWarningBlock) {
+      const failedLabels = report.checklist.filter((c) => !c.passed).map((c) => c.label).join(', ')
+      return {
+        executed: false,
+        blocked: true,
+        preset: options.preset,
+        report,
+        reason: `Export blocked by Universal Export validation (${failedLabels || 'preflight errors'}).`
+      }
+    }
+
+    const safeName = (options.project.name || 'Mesh2Motion_Project').replace(/\s+/g, '_')
+
+    if (options.preset === 'glb-standard' || options.preset === 'fbx-standard') {
+      const fmt = options.preset === 'fbx-standard' ? 'fbx' : 'glb'
+      if (options.exportBakedClip === undefined) {
+        return {
+          executed: false,
+          blocked: true,
+          preset: options.preset,
+          report,
+          reason: `No ${fmt.toUpperCase()} exporter callback configured.`
+        }
+      }
+      await options.exportBakedClip(fmt)
+      return {
+        executed: true,
+        blocked: false,
+        preset: options.preset,
+        report,
+        filename: `${safeName}.${fmt}`,
+        reason: `Validated and exported ${fmt.toUpperCase()} (${report.readinessScore}/100).`
+      }
+    }
+
+    const blobs = options.buildAssetBlobs !== undefined
+      ? await options.buildAssetBlobs()
+      : new Map<string, Uint8Array>()
+
+    if (options.preset === 'm2m-project') {
+      const bytes = await ProjectArchive.pack(options.project, blobs)
+      return {
+        executed: true,
+        blocked: false,
+        preset: options.preset,
+        report,
+        bytes,
+        filename: `${safeName}.m2m.zip`,
+        mimeType: 'application/zip',
+        reason: `Validated and packed .m2m.zip (${bytes.byteLength} bytes, score=${report.readinessScore}/100).`
+      }
+    }
+
+    const bytes = await PortablePlayerPackager.export_package(options.project, {
+      recordedInputs: options.recordedInputs ?? [],
+      assetBlobs: blobs
+    })
+    return {
+      executed: true,
+      blocked: false,
+      preset: options.preset,
+      report,
+      bytes,
+      filename: `${safeName}_player.zip`,
+      mimeType: 'application/zip',
+      reason: `Validated and packaged standalone web player (${bytes.byteLength} bytes, score=${report.readinessScore}/100).`
     }
   }
 }

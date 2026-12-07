@@ -4,6 +4,7 @@ import { CombatResolver, type CombatActorHandle, type ResolvedCombatEvent } from
 import { EquipmentManager } from '../combat/EquipmentManager.ts'
 import { MeleeTraceEvaluator, type TraceActorView } from '../combat/MeleeTraceEvaluator.ts'
 import { GroundingSolver } from '../contacts/GroundingSolver.ts'
+import { MotionMatchingEngine, type MotionTrajectorySample } from '../motion-matching/MotionMatchingEngine.ts'
 import {
   MOTION_PROJECT_SCHEMA_VERSION,
   MOTION_RUNTIME_VERSION,
@@ -36,6 +37,8 @@ export interface RuntimeActorConfig {
   clips: Map<string, AnimationClip>
   contactTracks: Map<string, ContactTrack>
   defaultClipId: string
+  locomotionMode?: 'clip' | 'motion-matching'
+  motionMatching?: MotionMatchingEngine
 }
 
 export interface RuntimeActorInstance {
@@ -48,6 +51,9 @@ export interface RuntimeActorInstance {
   combatState: CombatActorState
   groundingSolver: GroundingSolver
   chainSolver: KawaiiChainSolver
+  locomotionMode: 'clip' | 'motion-matching'
+  motionMatching: MotionMatchingEngine | null
+  lastMotionMatchClipId: string | null
   sourcePose: PoseBuffer
   authoritativePose: PoseBuffer
   displayPose: PoseBuffer
@@ -99,6 +105,9 @@ export class MotionRuntime {
       combatState,
       groundingSolver: new GroundingSolver(),
       chainSolver: new KawaiiChainSolver(),
+      locomotionMode: config.locomotionMode ?? 'clip',
+      motionMatching: config.motionMatching ?? null,
+      lastMotionMatchClipId: null,
       sourcePose: config.restPose.clone(),
       authoritativePose: config.restPose.clone(),
       displayPose: config.restPose.clone(),
@@ -119,6 +128,20 @@ export class MotionRuntime {
 
   public get_actor (actorId: string): RuntimeActorInstance | undefined {
     return this.actors.get(actorId)
+  }
+
+  public set_actor_locomotion_mode (
+    actorId: string,
+    mode: 'clip' | 'motion-matching',
+    engine?: MotionMatchingEngine
+  ): boolean {
+    const actor = this.actors.get(actorId)
+    if (actor === undefined) return false
+    actor.locomotionMode = mode
+    if (engine !== undefined) {
+      actor.motionMatching = engine
+    }
+    return true
   }
 
   public list_actors (): RuntimeActorInstance[] {
@@ -248,32 +271,84 @@ export class MotionRuntime {
       )
       actionTransitions.push(...transitions)
 
-      // 2. Sample complete base animation into isolated sourcePose
+      // 2. Sample complete base animation (or live Motion Matching pose) into isolated sourcePose
       const activeAction = actor.combatState.currentActionId !== null
         ? actor.config.combatProfile.actions.find((a) => a.actionId === actor.combatState.currentActionId)
         : undefined
-      const clipId = actor.combatState.reactionClipId ?? activeAction?.clipId ?? actor.config.defaultClipId
-      const clip = actor.config.clips.get(clipId) ?? actor.config.clips.get(actor.config.defaultClipId)
-      const clipTime = activeAction !== undefined ? actor.combatState.actionTime : this.clock.sourceClipTime
-      const prevClipTime = activeAction !== undefined ? actor.combatState.prevActionTime : Math.max(0, clipTime - dt)
+      let clipId = actor.combatState.reactionClipId ?? activeAction?.clipId ?? actor.config.defaultClipId
+      let clip = actor.config.clips.get(clipId) ?? actor.config.clips.get(actor.config.defaultClipId)
+      let clipTime = activeAction !== undefined ? actor.combatState.actionTime : this.clock.sourceClipTime
+      let prevClipTime = activeAction !== undefined ? actor.combatState.prevActionTime : Math.max(0, clipTime - dt)
       const isLoop = activeAction === undefined && actor.combatState.reactionClipId === null
 
-      actor.sourcePose = clip !== undefined
-        ? PoseAdapter.sample_clip_to_pose(
-          clip,
-          clipTime,
-          isLoop,
-          actor.config.restPose,
-          actor.config.skeleton,
-          actor.config.registry
-        )
-        : actor.config.restPose.clone()
-
-      // 3. Derive root/controller movement & resolve against world
-      actor.yawRadians += input.turnInput * 2.8 * dt
       const moveAllowed = activeAction === undefined || activeAction.movementPolicy === 'input-steered'
       const moveX = moveAllowed ? input.moveInput[0] * actor.config.moveSpeedMps : 0
       const moveZ = moveAllowed ? input.moveInput[1] * actor.config.moveSpeedMps : 0
+      const turnRate = input.turnInput * 2.8
+
+      if (
+        isLoop &&
+        actor.locomotionMode === 'motion-matching' &&
+        actor.motionMatching !== null &&
+        actor.motionMatching.get_database().frames.length > 0
+      ) {
+        const desiredTrajectory: MotionTrajectorySample[] = [0.2, 0.4, 0.6].map((h) => {
+          const predYaw = turnRate * h
+          const cosY = Math.cos(predYaw)
+          const sinY = Math.sin(predYaw)
+          const vx = moveX * cosY - moveZ * sinY
+          const vz = moveX * sinY + moveZ * cosY
+          return {
+            dtSeconds: h,
+            localPosXZ: [vx * h, vz * h],
+            localYawRad: predYaw
+          }
+        })
+
+        const pelvisBone = actor.config.registry.get_bone_by_id(actor.config.rigProfile.pelvisBoneId) ?? actor.config.skeleton.bones[0]
+        const pelvisPos = pelvisBone !== undefined ? pelvisBone.getWorldPosition(new Vector3()) : new Vector3()
+        const currentFootPositionsLocal: Array<[number, number, number]> = actor.config.rigProfile.supportLimbs
+          .slice(0, 2)
+          .map((l) => {
+            const footBone = actor.config.registry.get_bone_by_id(l.orderedBoneIds[l.orderedBoneIds.length - 1])
+            if (footBone === undefined) return [0, 0, 0]
+            const rel = footBone.getWorldPosition(new Vector3()).sub(pelvisPos)
+            return [rel.x, rel.y, rel.z]
+          })
+
+        const mmRes = actor.motionMatching.step_and_evaluate({
+          dtSeconds: dt,
+          query: {
+            desiredVelocity: [moveX, 0, moveZ],
+            desiredTrajectory,
+            currentFootPositionsLocal
+          },
+          clips: actor.config.clips,
+          restPose: actor.config.restPose,
+          skeleton: actor.config.skeleton,
+          registry: actor.config.registry
+        })
+        actor.sourcePose = mmRes.pose
+        actor.lastMotionMatchClipId = mmRes.selection.selected.frame.clipId
+        clipId = mmRes.selection.selected.frame.clipId
+        clip = actor.config.clips.get(clipId) ?? clip
+        clipTime = mmRes.selection.selected.frame.timeSeconds
+        prevClipTime = Math.max(0, clipTime - dt)
+      } else {
+        actor.sourcePose = clip !== undefined
+          ? PoseAdapter.sample_clip_to_pose(
+            clip,
+            clipTime,
+            isLoop,
+            actor.config.restPose,
+            actor.config.skeleton,
+            actor.config.registry
+          )
+          : actor.config.restPose.clone()
+      }
+
+      // 3. Derive root/controller movement & resolve against world
+      actor.yawRadians += turnRate * dt
 
       // Decay knockback velocity
       actor.velocity.multiplyScalar(Math.max(0, 1 - 10 * dt))

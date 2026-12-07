@@ -15,7 +15,7 @@ import { RigIdentityRegistry } from '../rigging/RigIdentityRegistry.ts'
 import { UniversalExportCenter } from './UniversalExportCenter.ts'
 
 describe('Priority 10: Universal Export & Validation Center', () => {
-  it('validates bone mappings, skin weights, attachments, and separates portable baked motion from runtime behavior per preset', () => {
+  it('validates bone mappings, skin weights, attachments, and separates portable baked motion from runtime behavior per preset', async () => {
     const root = new Bone(); root.name = 'root'
     const pelvis = new Bone(); pelvis.name = 'pelvis'; pelvis.position.set(0, 1, 0); root.add(pelvis)
     const thighL = new Bone(); thighL.name = 'thigh_l'; thighL.position.set(0.15, 0, 0); pelvis.add(thighL)
@@ -69,5 +69,43 @@ describe('Priority 10: Universal Export & Validation Center', () => {
     expect(playerReport.readyToExport).toBe(true)
     expect(playerReport.boundary.runtimeBehaviorData.included).toBe(true)
     expect(playerReport.checklist.every((c) => c.passed)).toBe(true)
+
+    // Execute validated export -> succeeds when valid, blocks when broken anchor exists
+    const okExec = await UniversalExportCenter.execute_validated_export({
+      preset: 'm2m-project',
+      project,
+      skinnedMeshes: [mesh],
+      skeleton,
+      registry,
+      clips: [clip],
+      profile
+    })
+    expect(okExec.executed).toBe(true)
+    expect(okExec.blocked).toBe(false)
+    expect(okExec.bytes?.byteLength).toBeGreaterThan(50)
+
+    project.attachments.push({
+      anchorId: 'anc_missing',
+      label: 'Invalid Anchor',
+      parentAssetId: null,
+      parentBoneId: 'nonexistent_bone',
+      localTransform: { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] },
+      semanticRole: 'custom',
+      exportBoneName: 'nonexistent_bone',
+      space: 'bone-local',
+      units: 'meters'
+    })
+    const blockedExec = await UniversalExportCenter.execute_validated_export({
+      preset: 'm2m-project',
+      project,
+      skinnedMeshes: [mesh],
+      skeleton,
+      registry,
+      clips: [clip],
+      profile
+    })
+    expect(blockedExec.executed).toBe(false)
+    expect(blockedExec.blocked).toBe(true)
+    expect(blockedExec.reason).toContain('Export blocked')
   })
 })

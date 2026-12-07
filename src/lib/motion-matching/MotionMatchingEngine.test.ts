@@ -7,13 +7,17 @@ import {
   Skeleton,
   VectorKeyframeTrack
 } from 'three'
+import { EquipmentManager } from '../combat/EquipmentManager.ts'
 import { PoseAdapter } from '../motion-runtime/PoseBuffer.ts'
+import { MotionRuntime } from '../motion-runtime/MotionRuntime.ts'
+import { create_default_test_obstacles } from '../playtest/PlaytestRunner.ts'
 import { RigCapabilityMapper } from '../rigging/RigCapabilityMapper.ts'
 import { RigIdentityRegistry } from '../rigging/RigIdentityRegistry.ts'
+import { WorldCollisionBackend } from '../world/WorldCollisionBackend.ts'
 import { AnimationLayerBlender, MotionMatchingEngine } from './MotionMatchingEngine.ts'
 
 describe('Priority 9: Animation Layers & Motion Matching', () => {
-  it('preprocesses a motion database, selects turning vs straight run clips by trajectory cost, and blends layers', () => {
+  it('preprocesses a motion database, selects turning vs straight run clips by trajectory cost, and blends layers', async () => {
     const pelvis = new Bone(); pelvis.name = 'pelvis'; pelvis.position.set(0, 1, 0)
     const thighL = new Bone(); thighL.name = 'thigh_l'; thighL.position.set(0.15, -0.05, 0); pelvis.add(thighL)
     const shinL = new Bone(); shinL.name = 'shin_l'; shinL.position.set(0, -0.45, 0); thighL.add(shinL)
@@ -73,5 +77,58 @@ describe('Priority 9: Animation Layers & Motion Matching', () => {
     ])
     const pelvisId = registry.get_bone_id(pelvis)!
     expect(blended.get(pelvisId)).toBeDefined()
+
+    // Verify MotionRuntime executes motion matching directly during live movement ticks
+    const runtime = new MotionRuntime(new WorldCollisionBackend(create_default_test_obstacles()))
+    runtime.clock.mode = 'playtest'
+    runtime.add_actor({
+      actorId: 'mm_actor',
+      team: 'player',
+      position: new (await import('three')).Vector3(0, 0, 0),
+      yawRadians: 0,
+      moveSpeedMps: 3.0,
+      skeleton,
+      registry,
+      restPose,
+      rigProfile: profile,
+      combatProfile: {
+        profileId: 'c_mm',
+        rigId: profile.rigId,
+        defaultActionId: 'idle',
+        actions: [],
+        traces: [],
+        hurtboxes: [],
+        maxHealth: 100,
+        maxStamina: 100,
+        staminaRegenPerSecond: 10,
+        simultaneousTradePolicy: 'allow-trade'
+      },
+      secondaryProfile: {
+        profileId: 's_mm',
+        solverVersion: 'kawaii-ts/1.0.0',
+        units: 'meters',
+        space: 'world',
+        chains: []
+      },
+      equipment: new EquipmentManager(),
+      clips,
+      contactTracks: new Map(),
+      defaultClipId: 'run_straight',
+      locomotionMode: 'motion-matching',
+      motionMatching: mm
+    })
+    runtime.submit_input({
+      tick: 0,
+      actorId: 'mm_actor',
+      moveInput: [1.0, 0.1],
+      turnInput: 0.7,
+      actionTriggerId: null,
+      blocking: false,
+      parryPressed: false
+    })
+    runtime.step_fixed_tick()
+    const actor = runtime.get_actor('mm_actor')!
+    expect(actor.lastMotionMatchClipId).toBe('run_turn_right')
+    expect(actor.position.x).toBeGreaterThan(0.02)
   })
 })
