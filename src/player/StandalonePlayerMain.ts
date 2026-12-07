@@ -5,6 +5,7 @@ import { clone as cloneSkinnedObject } from 'three/examples/jsm/utils/SkeletonUt
 import { EquipmentManager } from '../lib/combat/EquipmentManager.ts'
 import { MotionRuntime, type RuntimeActorConfig } from '../lib/motion-runtime/MotionRuntime.ts'
 import { PoseAdapter } from '../lib/motion-runtime/PoseBuffer.ts'
+import { DiagnosticOverlayPool } from '../lib/playtest/DiagnosticOverlayPool.ts'
 import { PlaytestRunner, create_default_test_obstacles } from '../lib/playtest/PlaytestRunner.ts'
 import {
   type CombatProfile,
@@ -14,7 +15,8 @@ import {
   type RigCapabilityProfile,
   type RigIdentityData,
   type SecondaryMotionProfile,
-  type TestScenario
+  type TestScenario,
+  type TestScenarioActor
 } from '../lib/project/ProjectSchema.ts'
 import { RigCapabilityMapper } from '../lib/rigging/RigCapabilityMapper.ts'
 import { RigIdentityRegistry } from '../lib/rigging/RigIdentityRegistry.ts'
@@ -28,6 +30,11 @@ interface PortableConfig {
   entryScenarioId: string | null
   fixedTickHz: 60
   requiresStaticServer: true
+}
+
+interface LoadedGltfAsset {
+  scene: THREE.Object3D
+  animations: THREE.AnimationClip[]
 }
 
 function build_skeleton_from_identity (rigData: RigIdentityData): THREE.Skeleton {
@@ -77,13 +84,67 @@ function create_fallback_procedural_rig (rigId: string): { skeleton: THREE.Skele
   return { skeleton, rootGroup }
 }
 
+function resolve_actor_character_asset (
+  project: MotionProject,
+  actorDef: TestScenarioActor
+): MotionProject['assets'][number] | undefined {
+  const charAssets = project.assets.filter((a) => a.kind === 'character')
+  return (
+    charAssets.find((a) => a.rigId === actorDef.rigId) ??
+    charAssets.find((a) => a.assetId === actorDef.rigId) ??
+    charAssets[0]
+  )
+}
+
+function build_actor_clip_map (
+  project: MotionProject,
+  actorDef: TestScenarioActor,
+  charAsset: MotionProject['assets'][number] | undefined,
+  actorAnimations: THREE.AnimationClip[],
+  extraAnimAssets: Map<string, LoadedGltfAsset>
+): Map<string, THREE.AnimationClip> {
+  const clipMap = new Map<string, THREE.AnimationClip>()
+  for (const clip of actorAnimations) {
+    clipMap.set(clip.name, clip)
+  }
+
+  // Load any standalone animation assets tagged to this rigId or referenced in charAsset.clipIds
+  const matchingAnimAssets = project.assets.filter(
+    (a) => a.kind === 'animation' && (a.rigId === actorDef.rigId || a.rigId === undefined)
+  )
+  for (const animAsset of matchingAnimAssets) {
+    const loaded = extraAnimAssets.get(animAsset.path)
+    if (loaded === undefined) continue
+    for (const clip of loaded.animations) {
+      clipMap.set(clip.name, clip)
+    }
+  }
+
+  const allowedClipIds = charAsset?.clipIds !== undefined ? new Set(charAsset.clipIds) : null
+  for (const clipMeta of project.clips) {
+    if (allowedClipIds !== null && !allowedClipIds.has(clipMeta.clipId)) {
+      continue
+    }
+    const byName = clipMap.get(clipMeta.name)
+    if (byName !== undefined) {
+      clipMap.set(clipMeta.clipId, byName)
+    }
+  }
+
+  return clipMap
+}
+
 function map_contact_tracks_for_profile (
   tracks: ContactTrack[],
   sourceProfile: RigCapabilityProfile | undefined,
-  targetProfile: RigCapabilityProfile
+  targetProfile: RigCapabilityProfile,
+  clipIdsInActorLib: Set<string>
 ): Map<string, ContactTrack> {
   const out = new Map<string, ContactTrack>()
-  for (const track of tracks) {
+  const preferredTracks = tracks.filter((t) => clipIdsInActorLib.has(t.clipId))
+  const candidates = preferredTracks.length > 0 ? preferredTracks : tracks
+
+  for (const track of candidates) {
     const directMatch = targetProfile.supportLimbs.find((l) => l.limbId === track.limbId)
     if (directMatch !== undefined) {
       out.set(directMatch.limbId, { ...track })
@@ -98,6 +159,52 @@ function map_contact_tracks_for_profile (
     }
   }
   return out
+}
+
+function build_actor_rig_profile (
+  project: MotionProject,
+  actorDef: TestScenarioActor,
+  skeleton: THREE.Skeleton,
+  registry: RigIdentityRegistry
+): RigCapabilityProfile {
+  const authored = project.rigProfiles.find((p) => p.rigId === actorDef.rigId)
+  const autoProfile = RigCapabilityMapper.build_profile(skeleton, registry)
+  if (authored === undefined) {
+    return autoProfile
+  }
+
+  // Rebind authored limb bone IDs to this actor's registry (matching by boneId or bone name)
+  const resolveBoneId = (id: string): string => {
+    if (registry.get_bone_by_id(id) !== undefined) return id
+    const authoredRig = project.rigs.find((r) => r.rigId === authored.rigId)
+    const authoredBoneName = authoredRig?.bones.find((b) => b.boneId === id)?.name
+    if (authoredBoneName !== undefined) {
+      const found = registry.find_bone_by_name_or_id(authoredBoneName)
+      if (found !== undefined) {
+        return registry.get_bone_id(found) ?? id
+      }
+    }
+    return id
+  }
+
+  const reboundLimbs = authored.supportLimbs
+    .map((limb) => ({
+      ...limb,
+      orderedBoneIds: limb.orderedBoneIds.map(resolveBoneId)
+    }))
+    .filter((limb) => limb.orderedBoneIds.every((id) => registry.get_bone_by_id(id) !== undefined))
+
+  if (reboundLimbs.length === 0) {
+    return autoProfile
+  }
+
+  return {
+    ...authored,
+    rigId: registry.get_rig_id(),
+    rootBoneId: resolveBoneId(authored.rootBoneId),
+    pelvisBoneId: resolveBoneId(authored.pelvisBoneId),
+    supportLimbs: reboundLimbs
+  }
 }
 
 async function boot_standalone_player (): Promise<void> {
@@ -189,56 +296,48 @@ async function boot_standalone_player (): Promise<void> {
     scene.add(obsMesh)
   }
 
-  // Load character GLB asset if bundled in ./assets/
-  let loadedGltfRoot: THREE.Object3D | null = null
-  let loadedClips: THREE.AnimationClip[] = []
-  const charAsset = project.assets.find((a) => a.kind === 'character')
-  if (charAsset !== undefined) {
+  // Load distinct GLTF assets per path (cached) for characters and standalone animation bundles
+  const loader = new GLTFLoader()
+  const gltfCache = new Map<string, LoadedGltfAsset>()
+  const extraAnimAssets = new Map<string, LoadedGltfAsset>()
+
+  const loadGltfCached = async (relPath: string): Promise<LoadedGltfAsset | null> => {
+    const existing = gltfCache.get(relPath)
+    if (existing !== undefined) return existing
     try {
-      const loader = new GLTFLoader()
-      const gltf = await loader.loadAsync(`./assets/${charAsset.path}`)
-      loadedGltfRoot = gltf.scene
-      loadedClips = gltf.animations
+      const gltf = await loader.loadAsync(`./assets/${relPath}`)
+      const entry: LoadedGltfAsset = { scene: gltf.scene, animations: gltf.animations }
+      gltfCache.set(relPath, entry)
+      return entry
     } catch (err) {
-      console.warn('Could not load bundled character GLB, falling back to rig identity:', err)
+      console.warn(`Could not load bundled GLB "./assets/${relPath}":`, err)
+      return null
     }
   }
 
-  const clipMap = new Map<string, THREE.AnimationClip>()
-  for (const clip of loadedClips) {
-    clipMap.set(clip.name, clip)
-  }
-  for (const clipMeta of project.clips) {
-    const match = loadedClips.find((c) => c.name === clipMeta.name)
-    if (match !== undefined) {
-      clipMap.set(clipMeta.clipId, match)
-    }
+  for (const animAsset of project.assets.filter((a) => a.kind === 'animation')) {
+    const loaded = await loadGltfCached(animAsset.path)
+    if (loaded !== null) extraAnimAssets.set(animAsset.path, loaded)
   }
 
   const world = new WorldCollisionBackend(scenario.obstacles)
   const runtime = new MotionRuntime(world)
   const playtest = new PlaytestRunner(runtime)
 
-  const actorVisualRoots = new Map<string, { root: THREE.Object3D, skeleton: THREE.Skeleton, registry: RigIdentityRegistry }>()
+  const actorVisualRoots = new Map<string, { root: THREE.Object3D, skeleton: THREE.Skeleton, registry: RigIdentityRegistry, assetPath: string | null }>()
   const actorConfigs: RuntimeActorConfig[] = []
-
-  const sourceRigProfile = project.rigProfiles[0]
-  const baseCombatProfile = project.combatProfiles[0]
-  const baseSecondaryProfile: SecondaryMotionProfile = project.secondaryMotionProfiles[0] ?? {
-    profileId: 'sec_standalone',
-    solverVersion: 'kawaii-ts/1.0.0',
-    units: 'meters',
-    space: 'world',
-    chains: []
-  }
+  let totalClipsLoaded = 0
 
   for (const actorDef of scenario.actors) {
+    const charAsset = resolve_actor_character_asset(project, actorDef)
+    const loadedChar = charAsset !== undefined ? await loadGltfCached(charAsset.path) : null
+
     let visualRoot: THREE.Object3D
     let skeleton: THREE.Skeleton
     const skinnedMeshes: THREE.SkinnedMesh[] = []
 
-    if (loadedGltfRoot !== null) {
-      visualRoot = cloneSkinnedObject(loadedGltfRoot)
+    if (loadedChar !== null) {
+      visualRoot = cloneSkinnedObject(loadedChar.scene)
       visualRoot.traverse((obj) => {
         if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
           skinnedMeshes.push(obj as THREE.SkinnedMesh)
@@ -262,7 +361,6 @@ async function boot_standalone_player (): Promise<void> {
       scene.add(helper)
     }
 
-    // Add a visible capsule proxy when no skinned mesh geometry is present
     if (skinnedMeshes.length === 0) {
       const proxy = new THREE.Mesh(
         new THREE.CapsuleGeometry(0.28, 1.1, 6, 12),
@@ -278,14 +376,26 @@ async function boot_standalone_player (): Promise<void> {
 
     scene.add(visualRoot)
 
-    const registry = new RigIdentityRegistry(actorDef.rigId, project.rigs[0]?.skeletonType ?? 'human')
+    const rigMeta = project.rigs.find((r) => r.rigId === actorDef.rigId)
+    const registry = new RigIdentityRegistry(actorDef.rigId, rigMeta?.skeletonType ?? 'human')
     registry.register_skeleton(skeleton, skinnedMeshes)
 
-    const rigProfile = RigCapabilityMapper.build_profile(skeleton, registry)
-    const equipment = new EquipmentManager()
-    equipment.set_anchors(project.attachments)
+    const rigProfile = build_actor_rig_profile(project, actorDef, skeleton, registry)
+    const sourceRigProfile = project.rigProfiles.find((p) => p.rigId === actorDef.rigId) ?? project.rigProfiles[0]
 
-    const actorCombat = project.combatProfiles.find((c) => c.profileId === actorDef.combatProfileId) ?? baseCombatProfile
+    // Filter attachment anchors to those resolvable on this actor's skeleton
+    const equipment = new EquipmentManager()
+    const validAnchors = project.attachments.filter((anc) =>
+      registry.get_bone_by_id(anc.parentBoneId) !== undefined ||
+      skeleton.bones.some((b) => b.name === anc.exportBoneName)
+    )
+    equipment.set_anchors(validAnchors)
+
+    const actorCombat =
+      project.combatProfiles.find((c) => c.profileId === actorDef.combatProfileId) ??
+      project.combatProfiles.find((c) => c.rigId === actorDef.rigId) ??
+      project.combatProfiles[0]
+
     const fallbackPelvisId = rigProfile.pelvisBoneId || (registry.get_bone_id(skeleton.bones[0]) ?? 'root')
     const safeCombatProfile: CombatProfile = actorCombat ?? {
       profileId: `cp_${actorDef.actorId}`,
@@ -316,8 +426,8 @@ async function boot_standalone_player (): Promise<void> {
         {
           traceId: 'tr_default',
           label: 'Default Strike',
-          startAnchorId: project.attachments[0]?.anchorId ?? 'anc_start',
-          endAnchorId: project.attachments[1]?.anchorId ?? 'anc_end',
+          startAnchorId: validAnchors[0]?.anchorId ?? 'anc_start',
+          endAnchorId: validAnchors[1]?.anchorId ?? 'anc_end',
           shapeType: 'swept-sphere',
           radiusMeters: 0.2,
           spatialSamples: 5,
@@ -349,10 +459,43 @@ async function boot_standalone_player (): Promise<void> {
       simultaneousTradePolicy: 'allow-trade'
     }
 
-    const contactTracks = map_contact_tracks_for_profile(project.contactTracks, sourceRigProfile, rigProfile)
+    // Resolve actor-specific secondary motion profile
+    const matchingSecondary: SecondaryMotionProfile =
+      project.secondaryMotionProfiles.find((sp) =>
+        sp.chains.some((c) => c.boneIds.every((id) => registry.get_bone_by_id(id) !== undefined))
+      ) ?? {
+        profileId: `sec_${actorDef.actorId}`,
+        solverVersion: 'kawaii-ts/1.0.0',
+        units: 'meters',
+        space: 'world',
+        chains: []
+      }
+
+    // Resolve actor-specific animation library
+    const clipMap = build_actor_clip_map(
+      project,
+      actorDef,
+      charAsset,
+      loadedChar?.animations ?? [],
+      extraAnimAssets
+    )
+    totalClipsLoaded += clipMap.size
+
+    const clipIdSet = new Set(clipMap.keys())
+    const contactTracks = map_contact_tracks_for_profile(
+      project.contactTracks,
+      sourceRigProfile,
+      rigProfile,
+      clipIdSet
+    )
     const defaultClipId = Array.from(clipMap.keys())[0] ?? 'idle'
 
-    actorVisualRoots.set(actorDef.actorId, { root: visualRoot, skeleton, registry })
+    actorVisualRoots.set(actorDef.actorId, {
+      root: visualRoot,
+      skeleton,
+      registry,
+      assetPath: charAsset?.path ?? null
+    })
     actorConfigs.push({
       actorId: actorDef.actorId,
       team: actorDef.team,
@@ -364,7 +507,7 @@ async function boot_standalone_player (): Promise<void> {
       restPose: PoseAdapter.capture_rest_pose(skeleton, registry),
       rigProfile,
       combatProfile: safeCombatProfile,
-      secondaryProfile: baseSecondaryProfile,
+      secondaryProfile: matchingSecondary,
       equipment,
       clips: clipMap,
       contactTracks,
@@ -373,10 +516,10 @@ async function boot_standalone_player (): Promise<void> {
   }
 
   playtest.setup_scenario(scenario, actorConfigs)
-  statusEl.textContent = `Running ${config.projectName} (Runtime ${config.runtimeVersion}, ${actorConfigs.length} actor(s), ${loadedClips.length} clip(s))`
+  statusEl.textContent = `Running ${config.projectName} (Runtime ${config.runtimeVersion}, ${actorConfigs.length} actor(s), ${totalClipsLoaded} clip binding(s))`
 
-  const diagGroup = new THREE.Group()
-  scene.add(diagGroup)
+  const overlayPool = new DiagnosticOverlayPool('StandalonePlayerDiagnostics')
+  scene.add(overlayPool.group)
 
   const keysPressed = new Set<string>()
   let queuedAttack = false
@@ -425,7 +568,6 @@ async function boot_standalone_player (): Promise<void> {
   }
 
   const syncVisualsAndTelemetry = (): void => {
-    diagGroup.clear()
     const diag = playtest.get_diagnostics()
 
     for (const actor of runtime.list_actors()) {
@@ -437,30 +579,22 @@ async function boot_standalone_player (): Promise<void> {
       }
     }
 
-    for (const sample of diag.traceSamples) {
-      const sph = new THREE.Mesh(
-        new THREE.SphereGeometry(sample.radius, 8, 8),
-        new THREE.MeshBasicMaterial({ color: sample.hit ? 0xef4444 : 0x3b82f6, wireframe: true })
-      )
-      sph.position.set(...sample.center)
-      diagGroup.add(sph)
-    }
-
-    for (const anchor of diag.plantedAnchors) {
-      const marker = new THREE.Mesh(
-        new THREE.SphereGeometry(0.05, 8, 8),
-        new THREE.MeshBasicMaterial({ color: 0x22c55e })
-      )
-      marker.position.set(...anchor.position)
-      diagGroup.add(marker)
-    }
+    overlayPool.update(diag.traceSamples, diag.plantedAnchors)
 
     telemetryEl.textContent = JSON.stringify({
       tick: runtime.clock.tick,
       simulationTime: Number(runtime.clock.simulationTime.toFixed(3)),
       mode: runtime.clock.mode,
-      actors: diag.actorSummaries,
-      recentCombatEvents: playtest.recentCombatEvents.slice(-5)
+      actors: diag.actorSummaries.map((s) => ({
+        ...s,
+        assetPath: actorVisualRoots.get(s.actorId)?.assetPath ?? null,
+        clipCount: runtime.get_actor(s.actorId)?.config.clips.size ?? 0,
+        contactTrackCount: runtime.get_actor(s.actorId)?.config.contactTracks.size ?? 0
+      })),
+      plantedAnchors: diag.plantedAnchors,
+      recentCombatEvents: playtest.recentCombatEvents
+        .filter((e) => e.outcome !== 'deduplicated')
+        .slice(-10)
     }, null, 2)
   }
 
@@ -494,6 +628,7 @@ async function boot_standalone_player (): Promise<void> {
       playtest.start_replay(recordedInputs)
       paused = false
       runtime.clock.paused = false
+      syncVisualsAndTelemetry()
     }
   })
   document.getElementById('btn-reset')?.addEventListener('click', () => {
@@ -507,6 +642,9 @@ async function boot_standalone_player (): Promise<void> {
     camera.aspect = w / h
     camera.updateProjectionMatrix()
     renderer.setSize(w, h)
+  })
+  window.addEventListener('beforeunload', () => {
+    overlayPool.dispose()
   })
 
   const clock = new THREE.Clock()

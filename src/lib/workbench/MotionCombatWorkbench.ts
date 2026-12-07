@@ -1,14 +1,10 @@
 import {
   type AnimationClip,
   type Bone,
-  Group,
-  Mesh,
-  MeshBasicMaterial,
   type Object3D,
   type Scene,
   type Skeleton,
   type SkinnedMesh,
-  SphereGeometry,
   Vector3
 } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -17,10 +13,11 @@ import { ColliderFitter, type WeaponPreparationProposal } from '../asset-analysi
 import { ContactAnalyzer } from '../asset-analysis/ContactAnalyzer.ts'
 import { AssetValidator } from '../asset-validation/AssetValidator.ts'
 import { AutomationEngine, type AutomationProposal, compute_content_hash, create_default_automation_recipe } from '../automation/AutomationEngine.ts'
-import { AutomationWorkerClient } from '../automation/AutomationWorkerClient.ts'
+import { AutomationWorkerClient, WorkerExecutionError } from '../automation/AutomationWorkerClient.ts'
 import { EquipmentManager } from '../combat/EquipmentManager.ts'
 import { MotionRuntime } from '../motion-runtime/MotionRuntime.ts'
 import { PoseAdapter } from '../motion-runtime/PoseBuffer.ts'
+import { DiagnosticOverlayPool } from '../playtest/DiagnosticOverlayPool.ts'
 import { PlaytestRunner, create_default_test_obstacles } from '../playtest/PlaytestRunner.ts'
 import { PortablePlayerPackager } from '../project/PortablePlayerPackager.ts'
 import { ProjectArchive } from '../project/ProjectArchive.ts'
@@ -103,11 +100,12 @@ export class MotionCombatWorkbench {
   }
 
   private activeWorkerAbort: AbortController | null = null
+  private pendingWorkerFallback: 'contacts' | 'colliders' | 'analyze' | null = null
   private activeTab: WorkbenchTab = 'rig'
   private selectedTrackId: string = 'base'
   private testModeActive: boolean = false
   private showDiagnostics3D: boolean = true
-  private readonly debugOverlayGroup = new Group()
+  private readonly overlayPool = new DiagnosticOverlayPool('M2M Workbench Diagnostics')
 
   private rootEl: HTMLElement | null = null
   private panelEl: HTMLElement | null = null
@@ -117,7 +115,11 @@ export class MotionCombatWorkbench {
 
   constructor (host: WorkbenchHostAdapter) {
     this.host = host
-    this.debugOverlayGroup.name = 'M2M Workbench Diagnostics'
+  }
+
+  public dispose (): void {
+    this.activeWorkerAbort?.abort()
+    this.overlayPool.dispose()
   }
 
   public mount (): void {
@@ -435,6 +437,7 @@ export class MotionCombatWorkbench {
           <div class="m2m-wb-row">
             <button type="button" class="m2m-wb-btn primary" id="wb-detect-contacts" ${workerBusy ? 'disabled' : ''}>Detect Contacts (Worker A2)</button>
             <button type="button" class="m2m-wb-btn" id="wb-cancel-worker" ${workerBusy ? '' : 'disabled'}>Cancel Job</button>
+            ${this.pendingWorkerFallback === 'contacts' ? '<button type="button" class="m2m-wb-btn" id="wb-fallback-contacts">Run on Main Thread (Fallback)</button>' : ''}
           </div>
           <div class="m2m-wb-row">
             <button type="button" class="m2m-wb-btn" id="wb-bake-clip">Bake Grounded Clip</button>
@@ -469,6 +472,7 @@ export class MotionCombatWorkbench {
           <div>Weapon Source: <small>${this.escape_html(weaponSourceLabel)}</small></div>
           <div class="m2m-wb-row">
             <button type="button" class="m2m-wb-btn primary" id="wb-fit-colliders" ${workerBusy ? 'disabled' : ''}>Auto-Fit Colliders (Worker A3)</button>
+            ${this.pendingWorkerFallback === 'colliders' ? '<button type="button" class="m2m-wb-btn" id="wb-fallback-colliders">Run on Main Thread (Fallback)</button>' : ''}
             <button type="button" class="m2m-wb-btn" id="wb-import-weapon-btn">Import Weapon GLB</button>
             <input type="file" id="wb-import-weapon-input" accept=".glb,.gltf" style="display:none" />
           </div>
@@ -555,6 +559,7 @@ export class MotionCombatWorkbench {
         <strong>Automation Recipe (A1) &amp; Validation (A4)</strong>
         <div class="m2m-wb-row">
           <button type="button" class="m2m-wb-btn primary" id="wb-auto-analyze" ${workerBusy ? 'disabled' : ''}>Analyze (Worker)</button>
+          ${this.pendingWorkerFallback === 'analyze' ? '<button type="button" class="m2m-wb-btn" id="wb-fallback-analyze">Run on Main Thread</button>' : ''}
           <button type="button" class="m2m-wb-btn" id="wb-auto-apply" ${this.lastProposal !== null ? '' : 'disabled'}>Apply Selected</button>
           <button type="button" class="m2m-wb-btn" id="wb-auto-undo" ${this.automation.can_undo() ? '' : 'disabled'}>Undo</button>
         </div>
@@ -737,7 +742,7 @@ export class MotionCombatWorkbench {
       this.log('Cancelled worker contact analysis job.')
     })
 
-    this.bodyEl?.querySelector('#wb-detect-contacts')?.addEventListener('click', () => {
+    const runContactJob = (allowMainThreadFallback: boolean): void => {
       const meshes = this.host.get_active_skinned_meshes()
       const clipId = this.host.get_current_clip_id()
       const clip = clipId !== null ? this.host.get_active_clips().get(clipId) : undefined
@@ -760,11 +765,13 @@ export class MotionCombatWorkbench {
 
       const ac = new AbortController()
       this.activeWorkerAbort = ac
+      this.pendingWorkerFallback = null
       this.render()
 
-      void AutomationWorkerClient.analyze_contacts(workerInput, ac.signal)
+      void AutomationWorkerClient.analyze_contacts(workerInput, { signal: ac.signal, allowMainThreadFallback })
         .then((out) => {
           this.activeWorkerAbort = null
+          this.pendingWorkerFallback = null
           for (const tr of out.tracks) {
             const idx = this.project.contactTracks.findIndex((t) => t.clipId === tr.clipId && t.limbId === tr.limbId)
             if (idx >= 0) this.project.contactTracks[idx] = tr
@@ -774,8 +781,20 @@ export class MotionCombatWorkbench {
         })
         .catch((err) => {
           this.activeWorkerAbort = null
+          if (err instanceof WorkerExecutionError && err.reason !== 'cancelled') {
+            this.pendingWorkerFallback = 'contacts'
+            this.log(`Worker failed (${err.message}). Click "Run on Main Thread (Fallback)" to execute explicitly.`)
+            return
+          }
           this.log(err instanceof Error ? err.message : String(err))
         })
+    }
+
+    this.bodyEl?.querySelector('#wb-detect-contacts')?.addEventListener('click', () => {
+      runContactJob(false)
+    })
+    this.bodyEl?.querySelector('#wb-fallback-contacts')?.addEventListener('click', () => {
+      runContactJob(true)
     })
 
     this.bodyEl?.querySelector('#wb-bake-clip')?.addEventListener('click', () => {
@@ -839,7 +858,7 @@ export class MotionCombatWorkbench {
   }
 
   private bind_combat_actions (): void {
-    this.bodyEl?.querySelector('#wb-fit-colliders')?.addEventListener('click', () => {
+    const runColliderJob = (allowMainThreadFallback: boolean): void => {
       const meshes = this.host.get_active_skinned_meshes()
       if (meshes.length === 0) {
         this.log('Load a skinned mesh first.')
@@ -852,11 +871,13 @@ export class MotionCombatWorkbench {
       })
       const ac = new AbortController()
       this.activeWorkerAbort = ac
+      this.pendingWorkerFallback = null
       this.render()
 
-      void AutomationWorkerClient.fit_colliders(workerInput, ac.signal)
+      void AutomationWorkerClient.fit_colliders(workerInput, { signal: ac.signal, allowMainThreadFallback })
         .then((out) => {
           this.activeWorkerAbort = null
+          this.pendingWorkerFallback = null
           if (this.project.combatProfiles[0] !== undefined) {
             this.project.combatProfiles[0].hurtboxes = out.hurtboxes
           }
@@ -867,8 +888,20 @@ export class MotionCombatWorkbench {
         })
         .catch((err) => {
           this.activeWorkerAbort = null
+          if (err instanceof WorkerExecutionError && err.reason !== 'cancelled') {
+            this.pendingWorkerFallback = 'colliders'
+            this.log(`Worker failed (${err.message}). Click "Run on Main Thread (Fallback)" to execute explicitly.`)
+            return
+          }
           this.log(err instanceof Error ? err.message : String(err))
         })
+    }
+
+    this.bodyEl?.querySelector('#wb-fit-colliders')?.addEventListener('click', () => {
+      runColliderJob(false)
+    })
+    this.bodyEl?.querySelector('#wb-fallback-colliders')?.addEventListener('click', () => {
+      runColliderJob(true)
     })
 
     const fileInput = this.bodyEl?.querySelector<HTMLInputElement>('#wb-import-weapon-input')
@@ -1069,7 +1102,7 @@ export class MotionCombatWorkbench {
     })
     this.bodyEl?.querySelector<HTMLInputElement>('#wb-show-3d-diag')?.addEventListener('change', (e) => {
       this.showDiagnostics3D = (e.target as HTMLInputElement).checked
-      this.debugOverlayGroup.visible = this.showDiagnostics3D
+      this.overlayPool.group.visible = this.showDiagnostics3D
     })
   }
 
@@ -1094,25 +1127,39 @@ export class MotionCombatWorkbench {
       this.log('Cancelled worker automation job.')
     })
 
-    this.bodyEl?.querySelector('#wb-auto-analyze')?.addEventListener('click', () => {
+    const runAnalyzeJob = (allowMainThreadFallback: boolean): void => {
       try {
         const ctx = buildContext()
         const ac = new AbortController()
         this.activeWorkerAbort = ac
+        this.pendingWorkerFallback = null
         this.render()
-        void this.automation.preview_async(ctx, this.activeRecipe, ac.signal)
+        void this.automation.preview_async(ctx, this.activeRecipe, ac.signal, allowMainThreadFallback)
           .then((proposal) => {
             this.activeWorkerAbort = null
+            this.pendingWorkerFallback = null
             this.lastProposal = proposal
             this.log(`Worker preview ready: ${proposal.contactAnalyses.length} clip analyses, score=${proposal.preflightValidation?.score ?? 100}.`)
           })
           .catch((err) => {
             this.activeWorkerAbort = null
+            if (err instanceof WorkerExecutionError && err.reason !== 'cancelled') {
+              this.pendingWorkerFallback = 'analyze'
+              this.log(`Worker failed (${err.message}). Click "Run on Main Thread" to execute explicitly.`)
+              return
+            }
             this.log(err instanceof Error ? err.message : String(err))
           })
       } catch (err) {
         this.log(err instanceof Error ? err.message : String(err))
       }
+    }
+
+    this.bodyEl?.querySelector('#wb-auto-analyze')?.addEventListener('click', () => {
+      runAnalyzeJob(false)
+    })
+    this.bodyEl?.querySelector('#wb-fallback-analyze')?.addEventListener('click', () => {
+      runAnalyzeJob(true)
     })
 
     this.bodyEl?.querySelector('#wb-auto-apply')?.addEventListener('click', () => {
@@ -1183,7 +1230,8 @@ export class MotionCombatWorkbench {
           kind: 'character' as const,
           path: 'character.glb',
           format: 'glb' as const,
-          hash
+          hash,
+          rigId: this.project.rigs[0]?.rigId
         }
         if (existingIdx >= 0) this.project.assets[existingIdx] = entry
         else this.project.assets.push(entry)
@@ -1344,33 +1392,21 @@ export class MotionCombatWorkbench {
     ])
 
     const scene = this.host.get_scene()
-    if (!scene.children.includes(this.debugOverlayGroup)) {
-      scene.add(this.debugOverlayGroup)
+    if (!scene.children.includes(this.overlayPool.group)) {
+      scene.add(this.overlayPool.group)
     }
     this.testModeActive = true
     this.log(`Test Mode launched (2 actors, playerContacts=${playerContacts.size}, targetContacts=${targetContacts.size}).`)
   }
 
   private update_3d_diagnostics (): void {
-    this.debugOverlayGroup.clear()
-    if (!this.showDiagnostics3D) return
+    if (!this.showDiagnostics3D) {
+      this.overlayPool.group.visible = false
+      return
+    }
+    this.overlayPool.group.visible = true
     const diag = this.playtest.get_diagnostics()
-    for (const sample of diag.traceSamples) {
-      const sph = new Mesh(
-        new SphereGeometry(sample.radius, 10, 10),
-        new MeshBasicMaterial({ color: sample.hit ? 0xef4444 : 0x3b82f6, wireframe: true })
-      )
-      sph.position.set(...sample.center)
-      this.debugOverlayGroup.add(sph)
-    }
-    for (const anchor of diag.plantedAnchors) {
-      const marker = new Mesh(
-        new SphereGeometry(0.05, 8, 8),
-        new MeshBasicMaterial({ color: 0x22c55e })
-      )
-      marker.position.set(...anchor.position)
-      this.debugOverlayGroup.add(marker)
-    }
+    this.overlayPool.update(diag.traceSamples, diag.plantedAnchors)
   }
 
   private trigger_download (bytes: Uint8Array, filename: string, mimeType: string): void {

@@ -452,6 +452,8 @@ export interface MotionProject {
     path: string
     format: 'glb' | 'fbx' | 'gltf' | 'internal'
     hash: string
+    rigId?: string
+    clipIds?: string[]
   }>
   rigs: RigIdentityData[]
   rigProfiles: RigCapabilityProfile[]

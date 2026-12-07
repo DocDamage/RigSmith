@@ -234,7 +234,8 @@ export class AutomationEngine {
   public async preview_async (
     context: AutomationContext,
     recipe: AutomationRecipe,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    allowMainThreadFallback: boolean = false
   ): Promise<AutomationProposal> {
     const stageMap = new Map<AutomationStageId, AutomationRecipeStageConfig>(
       recipe.stages.map((s) => [s.stageId, s])
@@ -280,7 +281,7 @@ export class AutomationEngine {
           existingTracks: context.project.contactTracks,
           sourceHash: sourceHashes[`clip:${clipId}`]
         })
-        const workerOut = await AutomationWorkerClient.analyze_contacts(workerInput, signal)
+        const workerOut = await AutomationWorkerClient.analyze_contacts(workerInput, { signal, allowMainThreadFallback })
         contactAnalyses.push({
           clipId,
           clipName: clip.name,
@@ -310,7 +311,7 @@ export class AutomationEngine {
         existingHurtboxes: context.project.combatProfiles[0]?.hurtboxes,
         existingSecondaryColliders: context.project.secondaryMotionProfiles[0]?.chains[0]?.colliders
       })
-      const workerOut = await AutomationWorkerClient.fit_colliders(workerInput, signal)
+      const workerOut = await AutomationWorkerClient.fit_colliders(workerInput, { signal, allowMainThreadFallback })
       colliderProposals = {
         secondaryColliders: workerOut.secondaryColliders,
         hurtboxes: workerOut.hurtboxes,

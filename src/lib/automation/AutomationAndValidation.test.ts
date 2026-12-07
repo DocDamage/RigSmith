@@ -214,13 +214,13 @@ describe('Automation A1-A4: Recipes/Batch, ContactAnalyzer, ColliderFitter, and 
       clips
     }
 
-    const proposal = await engine.preview_async(context, recipe)
+    const proposal = await engine.preview_async(context, recipe, undefined, true)
     expect(proposal.contactAnalyses).toHaveLength(10)
     expect(proposal.colliderProposals?.hurtboxes.length).toBeGreaterThan(0)
 
     const ac = new AbortController()
     ac.abort()
-    await expect(engine.preview_async(context, recipe, ac.signal)).rejects.toThrow(/cancelled/i)
+    await expect(engine.preview_async(context, recipe, ac.signal, true)).rejects.toThrow(/cancelled/i)
   })
 
   it('A4: flags bad preflight fixtures and optimizes + validates GLB via gltf-transform and Khronos gltf-validator', async () => {

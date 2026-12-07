@@ -267,6 +267,7 @@ export class PlaytestRunner {
 
   private record_tick_events (summary: RuntimeTickSummary): void {
     for (const ev of summary.combatEvents) {
+      if (ev.outcome === 'deduplicated') continue
       this.recentCombatEvents.push(ev)
       if (this.recentCombatEvents.length > 40) {
         this.recentCombatEvents.shift()

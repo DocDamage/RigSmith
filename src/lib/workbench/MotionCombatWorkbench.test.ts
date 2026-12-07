@@ -81,9 +81,14 @@ describe('MotionCombatWorkbench integration fixes', () => {
     expect(wb.get_project().secondaryMotionProfiles[0].chains).toHaveLength(1)
     expect(wb.get_project().secondaryMotionProfiles[0].chains[0].boneIds).toHaveLength(5)
 
-    // 2. Contacts detection (worker) + Bake + Download GLB/FBX
+    // 2. Contacts detection: without a browser Worker, surfaces explicit main-thread fallback button instead of blocking silently
     document.querySelector<HTMLButtonElement>('[data-wb-tab="contacts"]')?.click()
     document.querySelector<HTMLButtonElement>('#wb-detect-contacts')?.click()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(wb.get_project().contactTracks).toHaveLength(0)
+    const fallbackBtn = document.querySelector<HTMLButtonElement>('#wb-fallback-contacts')
+    expect(fallbackBtn).not.toBeNull()
+    fallbackBtn?.click()
     await new Promise((r) => setTimeout(r, 20))
     expect(wb.get_project().contactTracks.length).toBeGreaterThan(0)
 
