@@ -44,6 +44,7 @@ import { DOMUtilities } from './lib/DOMUtilities.ts'
 import { PlatformManager } from './lib/PlatformManager.ts'
 import { NetworkStatusManager } from './lib/NetworkStatusManager.ts'
 import { ProModeManager } from './lib/ProModeManager.ts'
+import { MotionCombatWorkbench } from './lib/workbench/MotionCombatWorkbench.ts'
 import { ExportHierarchyService } from './lib/processes/export-to-file/ExportHierarchyService.ts'
 import { GlbSkinCleanupService } from './lib/processes/export-to-file/GlbSkinCleanupService.ts'
 import { RiggedCharacterStore } from './lib/RiggedCharacterStore.ts'
@@ -94,6 +95,7 @@ export class Mesh2MotionEngine {
   private readonly scene_environment: SceneEnvironmentManager
   private readonly eventListeners: EventListeners
   private readonly camera_shake: CameraShake
+  public readonly workbench: MotionCombatWorkbench
 
   constructor () {
     this.initialize_shared_dom_mounts()
@@ -155,6 +157,14 @@ export class Mesh2MotionEngine {
       })
     }
     this.eventListeners.addEventListeners()
+    this.workbench = new MotionCombatWorkbench({
+      get_scene: () => this.scene,
+      get_active_skinned_meshes: () => this.active_skinned_meshes(),
+      get_active_clips: () => this.animations_listing_step.get_loaded_clips_map(),
+      get_current_clip_id: () => this.animations_listing_step.get_current_playing_id(),
+      get_skeleton_type: () => this.load_skeleton_step.skeleton_type()
+    })
+    this.workbench.mount()
     this.process_step = this.process_step_changed(ProcessStep.LoadModel)
     this.animate() // start the render loop which will continue rendering the scene
     this.inject_build_version()
@@ -978,6 +988,7 @@ export class Mesh2MotionEngine {
     }
 
     this.frame_listeners.forEach((listener) => { listener(delta_time) })
+    this.workbench.frame_change(delta_time)
 
     this.mixamo_marker_overlay?.update_screen_positions()
 

@@ -216,6 +216,20 @@ export class StepAnimationsListing extends EventTarget {
     return this.skinned_meshes_to_animate
   }
 
+  public get_current_playing_id (): string | null {
+    return this.current_playing_id
+  }
+
+  public get_loaded_clips_map (): Map<string, AnimationClip> {
+    const out = new Map<string, AnimationClip>()
+    for (const entry of this.animation_library.all()) {
+      if (entry.clip_pair !== null) {
+        out.set(entry.id, entry.clip_pair.display_animation_clip)
+      }
+    }
+    return out
+  }
+
   public set_model_variation_switcher (switcher: ModelVariationSwitcher): void {
     this.model_variation_switcher = switcher
   }
