@@ -1,7 +1,7 @@
 import { UI } from '../../UI.ts'
 import { Object3D, type Scene, type Object3DEventMap } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { SkeletonType, type HandSkeletonType } from '../../enums/SkeletonType.js'
+import { SkeletonType, HandSkeletonType } from '../../enums/SkeletonType.js'
 import { RigConfig } from '../../RigConfig.ts'
 import { DOMUtilities } from '../../DOMUtilities.ts'
 import type GLTFResult from './interfaces/GLTFResult.ts'
@@ -162,12 +162,14 @@ export class StepLoadSkeleton extends EventTarget {
     remove_preview_skeleton(this._main_scene)
   }
 
+  // skeleton_type() is queried at any time (e.g. while the engine is constructed), but the drop-down
+  // is only populated when this step begins, and pages like composer/retarget don't have one at all.
+  // No selection yet means no type yet, so callers fall back to manual_set_skeleton_type.
   private skeleton_file_path (): SkeletonType {
-    // get currently selected option out of the model-selection drop-down
-    const skeleton_selection = this.ui.dom_skeleton_drop_type.options
-    const skeleton_file: string = skeleton_selection[skeleton_selection.selectedIndex].value
+    const select = this.ui.dom_skeleton_drop_type
+    const skeleton_file = select?.options[select.selectedIndex]?.value
 
-    if (skeleton_file === 'select-skeleton') return SkeletonType.None
+    if (skeleton_file === undefined || skeleton_file === 'select-skeleton') return SkeletonType.None
 
     const config = RigConfig.by_key(skeleton_file)
     if (config === undefined) {
@@ -177,9 +179,11 @@ export class StepLoadSkeleton extends EventTarget {
     return config.skeleton_type
   }
 
+  // the main page has no hand drop-down, so default to the first option the auto-rigger offers
   private hand_skeleton_type (): HandSkeletonType {
-    const hand_selection = this.ui.dom_hand_skeleton_selection?.options
-    return hand_selection[hand_selection.selectedIndex].value as HandSkeletonType
+    const select = this.ui.dom_hand_skeleton_selection
+    const selected = select?.options[select.selectedIndex]?.value as HandSkeletonType | undefined
+    return selected ?? HandSkeletonType.AllFingers
   }
 
   private add_event_listeners (): void {
@@ -321,7 +325,7 @@ export class StepLoadSkeleton extends EventTarget {
   }
 
   private has_select_skeleton_ui_option (): boolean {
-    return this.ui.dom_skeleton_drop_type?.options[0].value === 'select-skeleton'
+    return this.ui.dom_skeleton_drop_type?.options[0]?.value === 'select-skeleton'
   }
 
   private allow_proceeding_to_next_step (allow: boolean): void {
