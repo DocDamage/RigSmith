@@ -2,6 +2,7 @@ import { type AnimationClip, type Skeleton, type SkinnedMesh } from 'three'
 import { ColliderFitter, type ColliderProposalBundle } from '../asset-analysis/ColliderFitter.ts'
 import { ContactAnalyzer, type ClipContactAnalysisSummary } from '../asset-analysis/ContactAnalyzer.ts'
 import { AssetValidator, type PreflightValidationReport } from '../asset-validation/AssetValidator.ts'
+import { AutomationWorkerClient } from './AutomationWorkerClient.ts'
 import { PoseAdapter, type PoseBuffer } from '../motion-runtime/PoseBuffer.ts'
 import {
   type AutomationJobItemResult,
@@ -206,6 +207,117 @@ export class AutomationEngine {
         existingSecondaryColliders: context.project.secondaryMotionProfiles[0]?.chains[0]?.colliders
       })
       warnings.push(...colliderProposals.diagnostics)
+    }
+
+    let preflightValidation: PreflightValidationReport | undefined
+    if (stageMap.get('validation')?.enabled !== false) {
+      preflightValidation = this.validate(context)
+    }
+
+    return {
+      proposalId: `prop_${Math.random().toString(36).slice(2, 9)}`,
+      recipeId: recipe.recipeId,
+      sourceHashes,
+      rigProfile,
+      contactAnalyses,
+      colliderProposals,
+      preflightValidation,
+      warnings,
+      createdAtIso: new Date().toISOString()
+    }
+  }
+
+  /**
+   * Async worker-backed preview (`analyze_async`): offloads contact analysis and
+   * vertex-bucket collider fitting into cancellable Web Worker jobs.
+   */
+  public async preview_async (
+    context: AutomationContext,
+    recipe: AutomationRecipe,
+    signal?: AbortSignal
+  ): Promise<AutomationProposal> {
+    const stageMap = new Map<AutomationStageId, AutomationRecipeStageConfig>(
+      recipe.stages.map((s) => [s.stageId, s])
+    )
+    const warnings: string[] = []
+    const sourceHashes: Record<string, string> = {
+      skeleton: AutomationEngine.compute_skeleton_hash(context.skeleton)
+    }
+
+    let rigProfile = context.project.rigProfiles[0]
+    if (stageMap.get('rig-mapping')?.enabled !== false) {
+      if (signal?.aborted) throw new Error('Automation preview cancelled.')
+      rigProfile = RigCapabilityMapper.build_profile(context.skeleton, context.registry, {
+        secondaryChainIds: context.project.secondaryMotionProfiles[0]?.chains.map((c) => c.chainId) ?? [],
+        attachmentAnchorIds: context.project.attachments.map((a) => a.anchorId),
+        hurtboxIds: context.project.combatProfiles[0]?.hurtboxes.map((h) => h.hurtboxId) ?? []
+      })
+      for (const diag of rigProfile.validation.diagnostics) {
+        if (diag.severity !== 'info') warnings.push(diag.message)
+      }
+    }
+
+    const contactAnalyses: ClipContactAnalysisSummary[] = []
+    const clipIdsToAnalyze = recipe.selectedClipIds.length > 0
+      ? recipe.selectedClipIds
+      : Array.from(context.clips.keys())
+
+    if (stageMap.get('contact-analysis')?.enabled !== false && rigProfile !== undefined) {
+      for (const clipId of clipIdsToAnalyze) {
+        if (signal?.aborted) throw new Error('Automation preview cancelled.')
+        const clip = context.clips.get(clipId)
+        if (clip === undefined) continue
+        const clipHash = AutomationEngine.compute_clip_hash(clip)
+        sourceHashes[`clip:${clipId}`] = `${sourceHashes.skeleton}:${clipHash}`
+
+        const workerInput = ContactAnalyzer.build_worker_input({
+          clip,
+          clipId,
+          skeleton: context.skeleton,
+          registry: context.registry,
+          restPose: context.restPose,
+          profile: rigProfile,
+          existingTracks: context.project.contactTracks,
+          sourceHash: sourceHashes[`clip:${clipId}`]
+        })
+        const workerOut = await AutomationWorkerClient.analyze_contacts(workerInput, signal)
+        contactAnalyses.push({
+          clipId,
+          clipName: clip.name,
+          inferredInterpretation: workerInput.interpretation,
+          suggestedTravelSpeedMps: workerInput.suggestedTravelSpeedMps,
+          tracks: workerOut.tracks,
+          footstepEvents: [],
+          metrics: {
+            beforeSlipMeters: workerOut.beforeSlipMeters,
+            afterSlipMeters: workerOut.afterSlipMeters,
+            maxPenetrationMeters: workerOut.maxPenetrationMeters,
+            maxFloatingMeters: workerOut.maxFloatingMeters,
+            lowConfidenceFraction: 0
+          },
+          warnings: workerOut.warnings
+        })
+        warnings.push(...workerOut.warnings)
+      }
+    }
+
+    let colliderProposals: ColliderProposalBundle | undefined
+    if (stageMap.get('collider-fitting')?.enabled !== false) {
+      const workerInput = ColliderFitter.build_worker_input({
+        meshes: context.skinnedMeshes,
+        skeleton: context.skeleton,
+        registry: context.registry,
+        existingHurtboxes: context.project.combatProfiles[0]?.hurtboxes,
+        existingSecondaryColliders: context.project.secondaryMotionProfiles[0]?.chains[0]?.colliders
+      })
+      const workerOut = await AutomationWorkerClient.fit_colliders(workerInput, signal)
+      colliderProposals = {
+        secondaryColliders: workerOut.secondaryColliders,
+        hurtboxes: workerOut.hurtboxes,
+        anatomicalTraces: workerOut.anatomicalTraces.map((a) => ({ ...a, suggestedWindows: [] })),
+        diagnostics: workerOut.diagnostics
+      }
+      warnings.push(...workerOut.diagnostics)
     }
 
     let preflightValidation: PreflightValidationReport | undefined

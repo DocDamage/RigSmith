@@ -49,12 +49,21 @@ describe('ProjectArchive, PortablePlayerPackager, and AnimationBaker', () => {
     expect(reopened.assets.get('dragon.glb')).toEqual(new Uint8Array([1, 2, 3, 4]))
   })
 
-  it('exports and loads a fresh standalone portable player package', async () => {
+  it('exports and loads a fresh standalone portable player package with real compiled 3D runtime and assets', async () => {
     const project = create_default_motion_project('Standalone Package')
+    project.assets.push({
+      assetId: 'char_main',
+      kind: 'character',
+      path: 'character.glb',
+      format: 'glb',
+      hash: 'abcd1234'
+    })
+    const fakeGlb = new Uint8Array([0x67, 0x6c, 0x54, 0x46])
     const pkgBytes = await PortablePlayerPackager.export_package(project, {
       recordedInputs: [
         { tick: 1, actorId: 'player', moveInput: [0, 1], turnInput: 0, actionTriggerId: null, blocking: false, parryPressed: false }
-      ]
+      ],
+      assetBlobs: new Map([['character.glb', fakeGlb]])
     })
 
     const loaded = await PortablePlayerPackager.load_package(pkgBytes)
@@ -62,6 +71,12 @@ describe('ProjectArchive, PortablePlayerPackager, and AnimationBaker', () => {
     expect(loaded.config.requiresStaticServer).toBe(true)
     expect(loaded.project.projectId).toBe(project.projectId)
     expect(loaded.recordedInputs).toHaveLength(1)
+    expect(loaded.assets.get('character.glb')).toEqual(fakeGlb)
+    // Verify the compiled bundle contains real MotionRuntime & combat execution, not the old 2D circle stub
+    expect(loaded.playerRuntimeScript.length).toBeGreaterThan(100000)
+    expect(loaded.playerRuntimeScript).not.toContain('actorStates[1].hp - 20')
+    expect(loaded.playerRuntimeScript).toContain('kawaii-ts/1.0.0')
+    expect(loaded.indexHtml).toContain('btn-parry')
   })
 
   it('bakes looping and non-grid clips deterministically without mutating editor skeleton', () => {

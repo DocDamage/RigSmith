@@ -1,5 +1,6 @@
-import { type AnimationClip, Box3, type BufferGeometry, type Mesh, type Skeleton, type SkinnedMesh, Vector3 } from 'three'
+import { type AnimationClip, Box3, type BufferGeometry, Matrix4, type Mesh, type Object3D, type Skeleton, type SkinnedMesh, Vector3 } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
+import { type WorkerColliderFitInput } from '../automation/WorkerKernels.ts'
 import { EquipmentManager } from '../combat/EquipmentManager.ts'
 import { PoseAdapter, type PoseBuffer } from '../motion-runtime/PoseBuffer.ts'
 import {
@@ -231,13 +232,67 @@ export class ColliderFitter {
     }
   }
 
+  public static build_worker_input (options: {
+    meshes: SkinnedMesh[]
+    skeleton: Skeleton
+    registry: RigIdentityRegistry
+    existingHurtboxes?: HurtboxDefinition[]
+    existingSecondaryColliders?: SecondaryColliderShape[]
+  }): WorkerColliderFitInput {
+    const buckets = new Map<string, { boneName: string, coords: number[] }>()
+    for (const mesh of options.meshes) {
+      mesh.updateMatrixWorld(true)
+      const posAttr = mesh.geometry.getAttribute('position')
+      const idxAttr = mesh.geometry.getAttribute('skinIndex')
+      const wtAttr = mesh.geometry.getAttribute('skinWeight')
+      if (posAttr === undefined || idxAttr === undefined || wtAttr === undefined) continue
+      const vWorld = new Vector3()
+      for (let v = 0; v < posAttr.count; v++) {
+        let bestJoint = -1
+        let bestWeight = 0
+        for (let k = 0; k < 4; k++) {
+          const w = wtAttr.getComponent(v, k)
+          if (w > bestWeight) {
+            bestWeight = w
+            bestJoint = Math.round(idxAttr.getComponent(v, k))
+          }
+        }
+        if (bestJoint < 0 || bestWeight < 0.2) continue
+        const bone = mesh.skeleton.bones[bestJoint]
+        if (bone === undefined) continue
+        const boneId = options.registry.get_bone_id(bone) ?? bone.name
+        vWorld.fromBufferAttribute(posAttr, v).applyMatrix4(mesh.matrixWorld)
+        bone.updateMatrixWorld(true)
+        const vLocal = bone.worldToLocal(vWorld.clone())
+        let b = buckets.get(boneId)
+        if (b === undefined) {
+          b = { boneName: bone.name, coords: [] }
+          buckets.set(boneId, b)
+        }
+        b.coords.push(vLocal.x, vLocal.y, vLocal.z)
+      }
+    }
+
+    return {
+      rigId: options.registry.get_rig_id(),
+      buckets: Array.from(buckets.entries()).map(([boneId, b]) => ({
+        boneId,
+        boneName: b.boneName,
+        points: new Float32Array(b.coords)
+      })),
+      existingHurtboxBoneIds: (options.existingHurtboxes ?? []).map((h) => h.boneId),
+      existingColliderBoneIds: (options.existingSecondaryColliders ?? []).map((c) => c.boneId)
+    }
+  }
+
   /**
-   * Guided `Prepare Weapon`: inspects weapon mesh geometry to estimate principal axis,
+   * Guided `Prepare Weapon`: inspects an actual equipped or imported weapon Object3D/Mesh
+   * (aggregating all child meshes into the weapon's local frame) to estimate principal axis,
    * grip & tip anchors, offhand support option, swept trace samples, and speed-peak
-   * suggested attack windows (never overwriting authored combat windows silently).
+   * suggested attack windows. Accepts explicit manual overrides after user confirmation.
    */
   public static prepare_weapon (options: {
-    weaponMesh: Mesh
+    weaponMesh: Object3D
     weaponId: string
     weaponClass: WeaponPreparationProposal['weaponClass']
     parentBoneId: string
@@ -248,27 +303,66 @@ export class ColliderFitter {
     skeleton?: Skeleton
     registry?: RigIdentityRegistry
     restPose?: PoseBuffer
+    gripLocalOverride?: [number, number, number]
+    tipLocalOverride?: [number, number, number]
+    radiusOverride?: number
   }): WeaponPreparationProposal {
     const warnings: string[] = []
-    options.weaponMesh.geometry.computeBoundingBox()
-    const box = options.weaponMesh.geometry.boundingBox ?? new Box3(new Vector3(-0.05, 0, -0.05), new Vector3(0.05, 0.8, 0.05))
+    options.weaponMesh.updateMatrixWorld(true)
+    const weaponInvWorld = new Matrix4().copy(options.weaponMesh.matrixWorld).invert()
+    const box = new Box3()
+    const tempCorner = new Vector3()
+    let meshCount = 0
+
+    options.weaponMesh.traverse((node) => {
+      const m = node as Mesh
+      if (m.isMesh && m.geometry !== undefined) {
+        meshCount++
+        m.geometry.computeBoundingBox()
+        const gBox = m.geometry.boundingBox
+        if (gBox !== null) {
+          const toWeaponLocal = new Matrix4().multiplyMatrices(weaponInvWorld, m.matrixWorld)
+          for (let ix = 0; ix < 2; ix++) {
+            for (let iy = 0; iy < 2; iy++) {
+              for (let iz = 0; iz < 2; iz++) {
+                tempCorner.set(
+                  ix === 0 ? gBox.min.x : gBox.max.x,
+                  iy === 0 ? gBox.min.y : gBox.max.y,
+                  iz === 0 ? gBox.min.z : gBox.max.z
+                ).applyMatrix4(toWeaponLocal)
+                box.expandByPoint(tempCorner)
+              }
+            }
+          }
+        }
+      }
+    })
+
+    if (meshCount === 0 || box.isEmpty()) {
+      throw new Error(`Weapon "${options.weaponId}" contains no mesh geometry to inspect.`)
+    }
+
+    // Transform weapon-local points into parentBone-local space if weaponMesh is already parented to parentBone
+    const localToBone = new Matrix4().compose(
+      options.weaponMesh.position.clone(),
+      options.weaponMesh.quaternion.clone(),
+      options.weaponMesh.scale.clone()
+    )
+
     const size = box.getSize(new Vector3())
     const center = box.getCenter(new Vector3())
 
     // Determine dominant axis (principal length axis)
     let axis: [number, number, number] = [0, 1, 0]
-    let length = size.y
     let minPt = new Vector3(center.x, box.min.y, center.z)
     let maxPt = new Vector3(center.x, box.max.y, center.z)
 
     if (size.x >= size.y && size.x >= size.z) {
       axis = [1, 0, 0]
-      length = size.x
       minPt = new Vector3(box.min.x, center.y, center.z)
       maxPt = new Vector3(box.max.x, center.y, center.z)
     } else if (size.z >= size.x && size.z >= size.y) {
       axis = [0, 0, 1]
-      length = size.z
       minPt = new Vector3(center.x, center.y, box.min.z)
       maxPt = new Vector3(center.x, center.y, box.max.z)
     }
@@ -279,9 +373,14 @@ export class ColliderFitter {
       warnings.push('Weapon cross-section is asymmetric/nonuniform; confirm grip orientation and tip direction manually.')
     }
 
-    // Grip near 15% from base end; tip at maxPt
-    const gripLocal = new Vector3().lerpVectors(minPt, maxPt, 0.15)
-    const tipLocal = maxPt.clone()
+    const defaultGrip = new Vector3().lerpVectors(minPt, maxPt, 0.15).applyMatrix4(localToBone)
+    const defaultTip = maxPt.clone().applyMatrix4(localToBone)
+    const gripLocal = options.gripLocalOverride !== undefined
+      ? new Vector3(...options.gripLocalOverride)
+      : defaultGrip
+    const tipLocal = options.tipLocalOverride !== undefined
+      ? new Vector3(...options.tipLocalOverride)
+      : defaultTip
 
     const offhandTargetAnchor = options.offhandBoneId != null && options.offhandBoneName != null
       ? EquipmentManager.create_anchor({
@@ -315,8 +414,9 @@ export class ColliderFitter {
       parentAssetId: options.weaponId
     })
 
-    const traceRadius = Math.max(0.04, Math.min(0.18, minorDims[1] * 0.55))
-    const spatialSamples = Math.max(3, Math.min(10, Math.ceil(length / (traceRadius * 1.5))))
+    const traceRadius = options.radiusOverride ?? Math.max(0.04, Math.min(0.18, minorDims[1] * 0.55))
+    const effectiveLength = Math.max(0.1, gripLocal.distanceTo(tipLocal))
+    const spatialSamples = Math.max(3, Math.min(10, Math.ceil(effectiveLength / (traceRadius * 1.5))))
 
     const traceDefinition: TraceDefinition = {
       traceId: `tr_${options.weaponId}`,

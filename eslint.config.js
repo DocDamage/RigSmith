@@ -4,7 +4,7 @@ import globals from 'globals'
 
 export default [
   {
-    ignores: ['dist/**', 'coverage/**', 'node_modules/**', 'public/**']
+    ignores: ['dist/**', 'coverage/**', 'node_modules/**', 'public/**', 'src/player/player-runtime.bundle.js']
   },
 
   js.configs.recommended,

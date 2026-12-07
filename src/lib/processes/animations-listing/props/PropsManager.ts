@@ -92,6 +92,14 @@ export class PropsManager extends EventTarget {
     this.panel.set_visible(false)
   }
 
+  public get_attached_props (): Array<{ object: Object3D, parentBone: Bone | null, name: string }> {
+    return this.attached_props.map((obj) => ({
+      object: obj,
+      parentBone: obj.parent !== null && (obj.parent as Bone).isBone === true ? obj.parent as Bone : null,
+      name: obj.name
+    }))
+  }
+
   private capture_grip_frames (): void {
     this.grip_frames.clear()
 

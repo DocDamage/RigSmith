@@ -6,6 +6,7 @@ import {
   BoxGeometry,
   BufferGeometry,
   Float32BufferAttribute,
+  Group,
   Mesh,
   MeshBasicMaterial,
   Quaternion,
@@ -174,10 +175,15 @@ describe('Automation A1-A4: Recipes/Batch, ContactAnalyzer, ColliderFitter, and 
         qB.x, qB.y, qB.z, qB.w
       ])
     ])
-    const swordMesh = new Mesh(new BoxGeometry(0.06, 0.95, 0.04), new MeshBasicMaterial())
+    const weaponGroup = new Group()
+    const bladeMesh = new Mesh(new BoxGeometry(0.06, 0.95, 0.04), new MeshBasicMaterial())
+    const guardMesh = new Mesh(new BoxGeometry(0.24, 0.05, 0.05), new MeshBasicMaterial())
+    guardMesh.position.set(0, -0.35, 0)
+    weaponGroup.add(bladeMesh, guardMesh)
+
     const hand = skeleton.bones.find((b) => b.name === 'hand_r')!
     const prep = ColliderFitter.prepare_weapon({
-      weaponMesh: swordMesh,
+      weaponMesh: weaponGroup,
       weaponId: 'longsword',
       weaponClass: 'sword',
       parentBoneId: registry.get_bone_id(hand)!,
@@ -185,11 +191,36 @@ describe('Automation A1-A4: Recipes/Batch, ContactAnalyzer, ColliderFitter, and 
       sampleClip: swing,
       skeleton,
       registry,
-      restPose
+      restPose,
+      radiusOverride: 0.11
     })
     expect(prep.principalAxisLocal).toEqual([0, 1, 0])
+    expect(prep.traceDefinition.radiusMeters).toBe(0.11)
     expect(prep.traceDefinition.spatialSamples).toBeGreaterThanOrEqual(4)
     expect(prep.suggestedAttackWindows.length).toBeGreaterThan(0)
+  })
+
+  it('runs async worker-backed contact analysis and collider fitting with cancellation support', async () => {
+    const { skeleton, skinnedMesh, registry, clips } = create_automation_fixture()
+    const project = create_default_motion_project('Worker Test')
+    const engine = new AutomationEngine()
+    const recipe = create_default_automation_recipe('Worker Recipe')
+    const context = {
+      project,
+      skeleton,
+      skinnedMeshes: [skinnedMesh],
+      registry,
+      restPose: PoseAdapter.capture_rest_pose(skeleton, registry),
+      clips
+    }
+
+    const proposal = await engine.preview_async(context, recipe)
+    expect(proposal.contactAnalyses).toHaveLength(10)
+    expect(proposal.colliderProposals?.hurtboxes.length).toBeGreaterThan(0)
+
+    const ac = new AbortController()
+    ac.abort()
+    await expect(engine.preview_async(context, recipe, ac.signal)).rejects.toThrow(/cancelled/i)
   })
 
   it('A4: flags bad preflight fixtures and optimizes + validates GLB via gltf-transform and Khronos gltf-validator', async () => {

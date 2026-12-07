@@ -230,6 +230,10 @@ export class StepAnimationsListing extends EventTarget {
     return out
   }
 
+  public get_attached_props (): Array<{ object: Object3D, parentBone: import('three').Bone | null, name: string }> {
+    return this.props_manager.get_attached_props()
+  }
+
   public set_model_variation_switcher (switcher: ModelVariationSwitcher): void {
     this.model_variation_switcher = switcher
   }

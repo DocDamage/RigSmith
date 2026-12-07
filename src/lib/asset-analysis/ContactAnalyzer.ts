@@ -1,5 +1,6 @@
 import { type AnimationClip, type Skeleton, Vector3 } from 'three'
-import { FootContactDetector } from '../contacts/FootContactDetector.ts'
+import { type WorkerContactAnalysisInput } from '../automation/WorkerKernels.ts'
+import { DEFAULT_CONTACT_DETECTION_SETTINGS, FootContactDetector } from '../contacts/FootContactDetector.ts'
 import { PoseAdapter, type PoseBuffer } from '../motion-runtime/PoseBuffer.ts'
 import {
   type ClipInterpretationMode,
@@ -162,6 +163,100 @@ export class ContactAnalyzer {
         lowConfidenceFraction: totalSamples > 0 ? Number((uncertainSamples / totalSamples).toFixed(3)) : 0
       },
       warnings
+    }
+  }
+
+  /**
+   * Samples raw sole/heel/toe trajectories on the main thread and builds a serializable
+   * payload for off-thread Web Worker contact analysis (`AutomationWorkerClient.analyze_contacts`).
+   */
+  public static build_worker_input (options: {
+    clip: AnimationClip
+    clipId: string
+    skeleton: Skeleton
+    registry: RigIdentityRegistry
+    restPose: PoseBuffer
+    profile: RigCapabilityProfile
+    existingTracks?: ContactTrack[]
+    settings?: Partial<ContactDetectionSettings>
+    loop?: boolean
+    sourceHash?: string
+  }): WorkerContactAnalysisInput {
+    const loop = options.loop ?? true
+    const { interpretation, suggestedSpeedMps } = this.classify_clip_motion(
+      options.clip,
+      options.profile,
+      options.skeleton,
+      options.registry,
+      options.restPose
+    )
+    const settings: ContactDetectionSettings = {
+      ...DEFAULT_CONTACT_DETECTION_SETTINGS,
+      expectedTravelSpeedMps: suggestedSpeedMps,
+      ...(options.settings ?? {})
+    }
+    const travelDir = new Vector3(...settings.expectedTravelDirection)
+    if (travelDir.lengthSq() > 1e-8) travelDir.normalize()
+    else travelDir.set(0, 0, 1)
+
+    const sampleRateHz = 60
+    const duration = Math.max(1 / sampleRateHz, options.clip.duration)
+    const frameCount = Math.max(2, Math.round(duration * sampleRateHz))
+    const saved = PoseAdapter.capture_rest_pose(options.skeleton, options.registry)
+
+    const limbSeries = options.profile.supportLimbs.map((limb) => ({
+      limb,
+      ankleBone: options.registry.get_bone_by_id(limb.orderedBoneIds[limb.orderedBoneIds.length - 1]),
+      soleLocal: new Vector3(...limb.soleOffset),
+      heelLocal: new Vector3(...limb.heelOffset),
+      toeLocal: new Vector3(...limb.toeOffset),
+      samples: [] as Array<{ time: number, sole: [number, number, number], heel: [number, number, number], toe: [number, number, number] }>
+    }))
+
+    try {
+      for (let i = 0; i <= frameCount; i++) {
+        const t = (i / frameCount) * duration
+        const basePose = PoseAdapter.sample_clip_to_pose(options.clip, t, loop, options.restPose, options.skeleton, options.registry)
+        PoseAdapter.apply_pose_to_skeleton(basePose, options.skeleton, options.registry)
+        const travelOffset = interpretation === 'in-place'
+          ? travelDir.clone().multiplyScalar(settings.expectedTravelSpeedMps * t)
+          : new Vector3()
+
+        for (const entry of limbSeries) {
+          if (entry.ankleBone === undefined) continue
+          entry.ankleBone.updateMatrixWorld(true)
+          const sole = entry.soleLocal.clone().applyMatrix4(entry.ankleBone.matrixWorld).add(travelOffset)
+          const heel = entry.heelLocal.clone().applyMatrix4(entry.ankleBone.matrixWorld).add(travelOffset)
+          const toe = entry.toeLocal.clone().applyMatrix4(entry.ankleBone.matrixWorld).add(travelOffset)
+          entry.samples.push({
+            time: t,
+            sole: [sole.x, sole.y, sole.z],
+            heel: [heel.x, heel.y, heel.z],
+            toe: [toe.x, toe.y, toe.z]
+          })
+        }
+      }
+    } finally {
+      PoseAdapter.apply_pose_to_skeleton(saved, options.skeleton, options.registry)
+    }
+
+    return {
+      clipId: options.clipId,
+      clipName: options.clip.name,
+      duration,
+      loop,
+      interpretation,
+      suggestedTravelSpeedMps: Number(suggestedSpeedMps.toFixed(3)),
+      settings,
+      sourceHash: options.sourceHash ?? '',
+      limbs: limbSeries.map((entry) => ({
+        limbId: entry.limb.limbId,
+        limbLabel: entry.limb.label,
+        samples: entry.samples,
+        existingOverrides: options.existingTracks?.find(
+          (t) => t.clipId === options.clipId && t.limbId === entry.limb.limbId
+        )?.manualOverrides ?? []
+      }))
     }
   }
 

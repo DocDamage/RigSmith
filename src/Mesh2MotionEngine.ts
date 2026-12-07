@@ -46,6 +46,7 @@ import { NetworkStatusManager } from './lib/NetworkStatusManager.ts'
 import { ProModeManager } from './lib/ProModeManager.ts'
 import { MotionCombatWorkbench } from './lib/workbench/MotionCombatWorkbench.ts'
 import { ExportHierarchyService } from './lib/processes/export-to-file/ExportHierarchyService.ts'
+import { ExportAnimationCleanupService } from './lib/processes/export-to-file/ExportAnimationCleanupService.ts'
 import { GlbSkinCleanupService } from './lib/processes/export-to-file/GlbSkinCleanupService.ts'
 import { RiggedCharacterStore } from './lib/RiggedCharacterStore.ts'
 import { type HandSkeletonType } from './lib/enums/SkeletonType.ts'
@@ -162,7 +163,80 @@ export class Mesh2MotionEngine {
       get_active_skinned_meshes: () => this.active_skinned_meshes(),
       get_active_clips: () => this.animations_listing_step.get_loaded_clips_map(),
       get_current_clip_id: () => this.animations_listing_step.get_current_playing_id(),
-      get_skeleton_type: () => this.load_skeleton_step.skeleton_type()
+      get_skeleton_type: () => this.load_skeleton_step.skeleton_type(),
+      get_attached_props: () => this.animations_listing_step.get_attached_props(),
+      export_baked_clip: async (clip, format, fileName) => {
+        const meshes = this.active_skinned_meshes()
+        if (meshes.length === 0) throw new Error('No active skinned meshes to export.')
+        const exportFormat = format === 'fbx' ? 'fbx' : 'glb'
+        const exportScene = new Scene()
+        const objectsToExport = ExportHierarchyService.collect_objects_to_export(meshes, false)
+        const originalParents = new Map<THREE.Object3D, THREE.Object3D | null>()
+        const cleanedClips = [clip.clone()]
+        ExportAnimationCleanupService.clean_clips_for_export(cleanedClips, objectsToExport, {
+          fps: this.download_settings.export_fps(),
+          keyframe_reduction: this.download_settings.keyframe_reduction()
+        })
+        objectsToExport.forEach((obj) => {
+          originalParents.set(obj, obj.parent)
+          exportScene.add(obj)
+        })
+        try {
+          await this.file_export_step.export_scene(
+            exportScene,
+            cleanedClips,
+            fileName,
+            exportFormat as never,
+            this.download_settings.fbx_export_preset()
+          )
+        } finally {
+          objectsToExport.forEach((obj) => {
+            const p = originalParents.get(obj)
+            if (p != null) p.add(obj)
+            else exportScene.remove(obj)
+          })
+        }
+      },
+      build_character_glb_bytes: async (extraClips = []) => {
+        const meshes = this.active_skinned_meshes()
+        if (meshes.length === 0) return null
+        const exportScene = new Scene()
+        const objectsToExport = ExportHierarchyService.collect_objects_to_export(meshes, false)
+        const originalParents = new Map<THREE.Object3D, THREE.Object3D | null>()
+        const allClips = [
+          ...Array.from(this.animations_listing_step.get_loaded_clips_map().values()).map((c) => c.clone()),
+          ...extraClips.map((c) => c.clone())
+        ]
+        ExportAnimationCleanupService.clean_clips_for_export(allClips, objectsToExport, {
+          fps: this.download_settings.export_fps(),
+          keyframe_reduction: this.download_settings.keyframe_reduction()
+        })
+        objectsToExport.forEach((obj) => {
+          originalParents.set(obj, obj.parent)
+          exportScene.add(obj)
+        })
+        try {
+          const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
+          const rawBuffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+            new GLTFExporter().parse(
+              exportScene,
+              (res) => {
+                if (res instanceof ArrayBuffer) resolve(res)
+                else reject(new Error('GLTFExporter did not return binary ArrayBuffer'))
+              },
+              (err) => reject(err instanceof Error ? err : new Error(String(err))),
+              { binary: true, onlyVisible: false, embedImages: true, animations: allClips }
+            )
+          })
+          return new Uint8Array(GlbSkinCleanupService.remove_skin_skeleton_properties(rawBuffer))
+        } finally {
+          objectsToExport.forEach((obj) => {
+            const p = originalParents.get(obj)
+            if (p != null) p.add(obj)
+            else exportScene.remove(obj)
+          })
+        }
+      }
     })
     this.workbench.mount()
     this.process_step = this.process_step_changed(ProcessStep.LoadModel)

@@ -1,21 +1,23 @@
 import {
   type AnimationClip,
-  BoxGeometry,
+  type Bone,
   Group,
   Mesh,
   MeshBasicMaterial,
+  type Object3D,
   type Scene,
   type Skeleton,
   type SkinnedMesh,
   SphereGeometry,
   Vector3
 } from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { AnimationBaker } from '../animation-bake/AnimationBaker.ts'
-import { ColliderFitter } from '../asset-analysis/ColliderFitter.ts'
+import { ColliderFitter, type WeaponPreparationProposal } from '../asset-analysis/ColliderFitter.ts'
 import { ContactAnalyzer } from '../asset-analysis/ContactAnalyzer.ts'
 import { AssetValidator } from '../asset-validation/AssetValidator.ts'
-import { GltfOptimizer } from '../asset-validation/GltfOptimizer.ts'
-import { AutomationEngine, type AutomationProposal, create_default_automation_recipe } from '../automation/AutomationEngine.ts'
+import { AutomationEngine, type AutomationProposal, compute_content_hash, create_default_automation_recipe } from '../automation/AutomationEngine.ts'
+import { AutomationWorkerClient } from '../automation/AutomationWorkerClient.ts'
 import { EquipmentManager } from '../combat/EquipmentManager.ts'
 import { MotionRuntime } from '../motion-runtime/MotionRuntime.ts'
 import { PoseAdapter } from '../motion-runtime/PoseBuffer.ts'
@@ -26,6 +28,7 @@ import {
   type ActionDefinition,
   type AutomationRecipe,
   type CombatProfile,
+  type ContactTrack,
   type MotionProject,
   type ReplayInputFrame,
   type RigCapabilityProfile,
@@ -38,12 +41,21 @@ import { RigIdentityRegistry } from '../rigging/RigIdentityRegistry.ts'
 import { TailBuilder } from '../rigging/TailBuilder.ts'
 import { WorldCollisionBackend } from '../world/WorldCollisionBackend.ts'
 
+export interface AttachedPropEntry {
+  object: Object3D
+  parentBone: Bone | null
+  name: string
+}
+
 export interface WorkbenchHostAdapter {
   get_scene: () => Scene
   get_active_skinned_meshes: () => SkinnedMesh[]
   get_active_clips: () => Map<string, AnimationClip>
   get_current_clip_id: () => string | null
   get_skeleton_type: () => string
+  get_attached_props?: () => AttachedPropEntry[]
+  export_baked_clip?: (clip: AnimationClip, format: 'glb' | 'fbx', fileName: string) => Promise<void>
+  build_character_glb_bytes?: (extraClips?: AnimationClip[]) => Promise<Uint8Array | null>
 }
 
 type WorkbenchTab = 'rig' | 'contacts' | 'combat' | 'test' | 'auto'
@@ -51,8 +63,9 @@ type WorkbenchTab = 'rig' | 'contacts' | 'combat' | 'test' | 'auto'
 /**
  * Contextual Motion & Combat Workbench UI controller.
  * Shares one MotionRuntime across timeline inspection, grounding/dynamics preview,
- * interactive Test Mode playtest/replay, deterministic baking, automation A1-A4,
- * `.m2m.zip` persistence, and portable web player export.
+ * interactive Test Mode playtest/replay, deterministic baking + FBX/GLB export,
+ * real equipped/imported weapon fitting, worker-backed A1-A4 automation,
+ * `.m2m.zip` persistence, and portable 3D web player packaging.
  */
 export class MotionCombatWorkbench {
   private readonly host: WorkbenchHostAdapter
@@ -66,7 +79,30 @@ export class MotionCombatWorkbench {
   private readonly automation = new AutomationEngine()
   private activeRecipe: AutomationRecipe = create_default_automation_recipe()
   private lastProposal: AutomationProposal | null = null
+  private lastBakedClip: AnimationClip | null = null
 
+  private importedWeaponObject: Object3D | null = null
+  private importedWeaponName: string = ''
+  private lastWeaponProposal: WeaponPreparationProposal | null = null
+  private weaponConfirmState = {
+    weaponClass: 'sword' as WeaponPreparationProposal['weaponClass'],
+    parentBoneName: '',
+    grip: [0, 0, 0] as [number, number, number],
+    tip: [0, 0.85, 0] as [number, number, number],
+    radius: 0.12
+  }
+
+  private tailFormState = {
+    parentBoneName: '',
+    segmentCount: 4,
+    influenceRadius: 0.45,
+    lengthMeters: 0.9,
+    droopMeters: 0.12,
+    direction: [0, 0, -1] as [number, number, number],
+    includeTerminalTipBone: true
+  }
+
+  private activeWorkerAbort: AbortController | null = null
   private activeTab: WorkbenchTab = 'rig'
   private selectedTrackId: string = 'base'
   private testModeActive: boolean = false
@@ -150,6 +186,10 @@ export class MotionCombatWorkbench {
     this.update_3d_diagnostics()
   }
 
+  public get_runtime (): MotionRuntime {
+    return this.runtime
+  }
+
   public get_project (): MotionProject {
     return this.project
   }
@@ -173,6 +213,15 @@ export class MotionCombatWorkbench {
       this.project.rigs[0] = rigData
     }
 
+    if (this.tailFormState.parentBoneName === '') {
+      const pelvis = skeleton.bones.find((b) => /hips|pelvis/i.test(b.name)) ?? skeleton.bones[0]
+      this.tailFormState.parentBoneName = pelvis?.name ?? ''
+    }
+    if (this.weaponConfirmState.parentBoneName === '') {
+      const hand = skeleton.bones.find((b) => /right.*hand|hand.*r/i.test(b.name)) ?? skeleton.bones[0]
+      this.weaponConfirmState.parentBoneName = hand?.name ?? ''
+    }
+
     const profile = RigCapabilityMapper.build_profile(skeleton, this.registry, {
       secondaryChainIds: this.tailBuilder.get_chains().map((c) => c.chainId),
       attachmentAnchorIds: this.project.attachments.map((a) => a.anchorId),
@@ -185,7 +234,6 @@ export class MotionCombatWorkbench {
       this.project.rigProfiles[0] = profile
     }
 
-    // Ensure default combat profile exists for quick testing
     if (this.project.combatProfiles.length === 0) {
       this.project.combatProfiles.push(this.create_default_combat_profile(skeleton, profile))
     }
@@ -198,6 +246,8 @@ export class MotionCombatWorkbench {
         space: 'world',
         chains: this.tailBuilder.get_chains()
       })
+    } else {
+      this.project.secondaryMotionProfiles[0].chains = this.tailBuilder.get_chains()
     }
   }
 
@@ -211,16 +261,16 @@ export class MotionCombatWorkbench {
       label: 'Main-Hand Grip',
       parentBoneId: handId,
       exportBoneName: handName,
-      semanticRole: 'main-hand',
+      semanticRole: 'anatomical-strike',
       position: [0, 0, 0]
     })
     const tipAnchor = EquipmentManager.create_anchor({
       anchorId: 'anc_main_tip',
-      label: 'Main-Hand Tip',
+      label: 'Main-Hand Strike Tip',
       parentBoneId: handId,
       exportBoneName: handName,
-      semanticRole: 'weapon-tip',
-      position: [0, 0.85, 0]
+      semanticRole: 'anatomical-strike',
+      position: [0, 0.25, 0]
     })
     this.project.attachments = [startAnchor, tipAnchor]
     this.equipment.set_anchors(this.project.attachments)
@@ -315,21 +365,51 @@ export class MotionCombatWorkbench {
 
     const profile = this.project.rigProfiles[0]
     const timelineHtml = this.render_shared_timeline()
+    const skeletonBones = this.host.get_active_skinned_meshes()[0]?.skeleton.bones ?? []
 
     if (this.activeTab === 'rig') {
       const caps = profile?.validation.supportedCapabilities.join(', ') ?? 'none'
       const missing = profile?.validation.missingRequirements.join(', ') || 'None'
+      const boneOptions = skeletonBones.map((b) =>
+        `<option value="${this.escape_html(b.name)}" ${b.name === this.tailFormState.parentBoneName ? 'selected' : ''}>${this.escape_html(b.name)}</option>`
+      ).join('')
+      const chains = this.tailBuilder.get_chains()
+
       this.bodyEl.innerHTML = `
         ${timelineHtml}
         <div class="m2m-wb-card">
           <strong>Rig Capability Profile</strong>
           <div>Supported: <code>${caps}</code></div>
-          <div>Support Limbs: <strong>${profile?.supportLimbs.length ?? 0}</strong> | Chains: <strong>${this.tailBuilder.get_chains().length}</strong></div>
+          <div>Support Limbs: <strong>${profile?.supportLimbs.length ?? 0}</strong> | Chains: <strong>${chains.length}</strong></div>
           <div>Missing: <small>${missing}</small></div>
           <div class="m2m-wb-row">
             <button type="button" class="m2m-wb-btn" id="wb-refresh-rig">Refresh Profile</button>
-            <button type="button" class="m2m-wb-btn" id="wb-add-tail">Create Tail (3 segs)</button>
-            <button type="button" class="m2m-wb-btn" id="wb-undo-tail" ${this.tailBuilder.can_undo() ? '' : 'disabled'}>Undo Tail</button>
+          </div>
+        </div>
+        <div class="m2m-wb-card">
+          <strong>Tail Rig Builder</strong>
+          <div class="m2m-wb-row">
+            <label>Parent Bone <select id="wb-tail-parent" class="m2m-wb-btn">${boneOptions}</select></label>
+            <label>Segments <input id="wb-tail-segs" type="number" min="2" max="12" value="${this.tailFormState.segmentCount}" style="width:48px" /></label>
+          </div>
+          <div class="m2m-wb-row">
+            <label>Length (m) <input id="wb-tail-len" type="number" min="0.2" max="5" step="0.1" value="${this.tailFormState.lengthMeters}" style="width:56px" /></label>
+            <label>Droop (m) <input id="wb-tail-droop" type="number" min="-1" max="2" step="0.05" value="${this.tailFormState.droopMeters}" style="width:56px" /></label>
+            <label>Radius (m) <input id="wb-tail-rad" type="number" min="0.1" max="1.5" step="0.05" value="${this.tailFormState.influenceRadius}" style="width:56px" /></label>
+          </div>
+          <div class="m2m-wb-row">
+            <label>Dir X/Y/Z
+              <input id="wb-tail-dx" type="number" step="0.1" value="${this.tailFormState.direction[0]}" style="width:42px" />
+              <input id="wb-tail-dy" type="number" step="0.1" value="${this.tailFormState.direction[1]}" style="width:42px" />
+              <input id="wb-tail-dz" type="number" step="0.1" value="${this.tailFormState.direction[2]}" style="width:42px" />
+            </label>
+            <label><input type="checkbox" id="wb-tail-tip" ${this.tailFormState.includeTerminalTipBone ? 'checked' : ''} /> Terminal tip bone</label>
+          </div>
+          <div class="m2m-wb-row">
+            <button type="button" class="m2m-wb-btn primary" id="wb-add-tail">Create Tail</button>
+            <button type="button" class="m2m-wb-btn" id="wb-resample-tail" ${chains.length > 0 ? '' : 'disabled'}>Resample</button>
+            <button type="button" class="m2m-wb-btn" id="wb-delete-tail" ${chains.length > 0 ? '' : 'disabled'}>Delete</button>
+            <button type="button" class="m2m-wb-btn" id="wb-undo-tail" ${this.tailBuilder.can_undo() ? '' : 'disabled'}>Undo</button>
           </div>
         </div>
         <div class="m2m-wb-log">${this.escape_html(this.lastLog)}</div>
@@ -341,18 +421,25 @@ export class MotionCombatWorkbench {
     if (this.activeTab === 'contacts') {
       const clipId = this.host.get_current_clip_id() ?? 'active_clip'
       const tracks = this.project.contactTracks.filter((t) => t.clipId === clipId)
+      const hasBake = this.lastBakedClip !== null
+      const workerBusy = this.activeWorkerAbort !== null
       this.bodyEl.innerHTML = `
         ${timelineHtml}
         <div class="m2m-wb-card">
-          <strong>Contacts &amp; Grounding</strong>
+          <strong>Contacts, Grounding &amp; Bake</strong>
           <div>Active Clip: <code>${this.escape_html(clipId)}</code> | Tracks: <strong>${tracks.length}</strong></div>
           <div class="m2m-wb-row">
             <label><input type="checkbox" id="wb-toggle-grounding" ${this.runtime.enableGrounding ? 'checked' : ''} /> Grounding + Leg IK</label>
             <label><input type="checkbox" id="wb-toggle-dynamics" ${this.runtime.enableSecondaryMotion ? 'checked' : ''} /> Tail Dynamics</label>
           </div>
           <div class="m2m-wb-row">
-            <button type="button" class="m2m-wb-btn primary" id="wb-detect-contacts">Detect Contacts (A2)</button>
+            <button type="button" class="m2m-wb-btn primary" id="wb-detect-contacts" ${workerBusy ? 'disabled' : ''}>Detect Contacts (Worker A2)</button>
+            <button type="button" class="m2m-wb-btn" id="wb-cancel-worker" ${workerBusy ? '' : 'disabled'}>Cancel Job</button>
+          </div>
+          <div class="m2m-wb-row">
             <button type="button" class="m2m-wb-btn" id="wb-bake-clip">Bake Grounded Clip</button>
+            <button type="button" class="m2m-wb-btn" id="wb-download-baked-glb" ${hasBake ? '' : 'disabled'}>Download Baked GLB</button>
+            <button type="button" class="m2m-wb-btn" id="wb-download-baked-fbx" ${hasBake ? '' : 'disabled'}>Download Baked FBX</button>
           </div>
         </div>
         <div class="m2m-wb-log">${this.escape_html(this.lastLog)}</div>
@@ -363,15 +450,60 @@ export class MotionCombatWorkbench {
 
     if (this.activeTab === 'combat') {
       const combat = this.project.combatProfiles[0]
+      const attachedProps = this.host.get_attached_props?.() ?? []
+      const workerBusy = this.activeWorkerAbort !== null
+      const boneOptions = skeletonBones.map((b) =>
+        `<option value="${this.escape_html(b.name)}" ${b.name === this.weaponConfirmState.parentBoneName ? 'selected' : ''}>${this.escape_html(b.name)}</option>`
+      ).join('')
+      const weaponSourceLabel = this.importedWeaponObject !== null
+        ? `Imported: ${this.importedWeaponName}`
+        : attachedProps.length > 0
+          ? `Equipped: ${attachedProps.map((p) => p.name).join(', ')}`
+          : 'None equipped (equip a prop or import a weapon GLB)'
+
       this.bodyEl.innerHTML = `
         ${timelineHtml}
         <div class="m2m-wb-card">
           <strong>Attachments, Traces &amp; Combat</strong>
           <div>Anchors: <strong>${this.project.attachments.length}</strong> | Traces: <strong>${combat?.traces.length ?? 0}</strong> | Hurtboxes: <strong>${combat?.hurtboxes.length ?? 0}</strong></div>
-          <div>Actions: <strong>${combat?.actions.map((a) => a.label).join(', ') ?? 'None'}</strong></div>
+          <div>Weapon Source: <small>${this.escape_html(weaponSourceLabel)}</small></div>
           <div class="m2m-wb-row">
-            <button type="button" class="m2m-wb-btn primary" id="wb-fit-colliders">Auto-Fit Colliders &amp; Hurtboxes (A3)</button>
-            <button type="button" class="m2m-wb-btn" id="wb-prepare-weapon">Prepare Weapon</button>
+            <button type="button" class="m2m-wb-btn primary" id="wb-fit-colliders" ${workerBusy ? 'disabled' : ''}>Auto-Fit Colliders (Worker A3)</button>
+            <button type="button" class="m2m-wb-btn" id="wb-import-weapon-btn">Import Weapon GLB</button>
+            <input type="file" id="wb-import-weapon-input" accept=".glb,.gltf" style="display:none" />
+          </div>
+        </div>
+        <div class="m2m-wb-card">
+          <strong>Guided Weapon Preparation &amp; Confirm</strong>
+          <div class="m2m-wb-row">
+            <label>Bone <select id="wb-wp-bone" class="m2m-wb-btn">${boneOptions}</select></label>
+            <label>Class
+              <select id="wb-wp-class" class="m2m-wb-btn">
+                <option value="sword" ${this.weaponConfirmState.weaponClass === 'sword' ? 'selected' : ''}>Sword</option>
+                <option value="hammer" ${this.weaponConfirmState.weaponClass === 'hammer' ? 'selected' : ''}>Hammer</option>
+                <option value="polearm" ${this.weaponConfirmState.weaponClass === 'polearm' ? 'selected' : ''}>Polearm</option>
+                <option value="dagger" ${this.weaponConfirmState.weaponClass === 'dagger' ? 'selected' : ''}>Dagger</option>
+              </select>
+            </label>
+          </div>
+          <div class="m2m-wb-row">
+            <label>Grip
+              <input id="wb-wp-gx" type="number" step="0.02" value="${this.weaponConfirmState.grip[0]}" style="width:46px" />
+              <input id="wb-wp-gy" type="number" step="0.02" value="${this.weaponConfirmState.grip[1]}" style="width:46px" />
+              <input id="wb-wp-gz" type="number" step="0.02" value="${this.weaponConfirmState.grip[2]}" style="width:46px" />
+            </label>
+          </div>
+          <div class="m2m-wb-row">
+            <label>Tip
+              <input id="wb-wp-tx" type="number" step="0.02" value="${this.weaponConfirmState.tip[0]}" style="width:46px" />
+              <input id="wb-wp-ty" type="number" step="0.02" value="${this.weaponConfirmState.tip[1]}" style="width:46px" />
+              <input id="wb-wp-tz" type="number" step="0.02" value="${this.weaponConfirmState.tip[2]}" style="width:46px" />
+            </label>
+            <label>Rad <input id="wb-wp-rad" type="number" min="0.02" max="0.6" step="0.02" value="${this.weaponConfirmState.radius}" style="width:48px" /></label>
+          </div>
+          <div class="m2m-wb-row">
+            <button type="button" class="m2m-wb-btn" id="wb-prepare-weapon">Inspect Weapon Geometry</button>
+            <button type="button" class="m2m-wb-btn primary" id="wb-confirm-weapon">Confirm Weapon Anchors</button>
           </div>
         </div>
         <div class="m2m-wb-log">${this.escape_html(this.lastLog)}</div>
@@ -389,6 +521,7 @@ export class MotionCombatWorkbench {
         ${timelineHtml}
         <div class="m2m-wb-card">
           <strong>Standalone Test Mode (60 Hz)</strong>
+          <div>Authored Contact Tracks: <strong>${this.project.contactTracks.length}</strong></div>
           <div class="m2m-wb-row">
             <button type="button" class="m2m-wb-btn primary" id="wb-start-test">${this.testModeActive ? 'Restart Test' : 'Launch Test Arena'}</button>
             <button type="button" class="m2m-wb-btn" id="wb-step-test">Step 1 Tick</button>
@@ -410,24 +543,25 @@ export class MotionCombatWorkbench {
             <label><input type="checkbox" id="wb-show-3d-diag" ${this.showDiagnostics3D ? 'checked' : ''} /> 3D Overlays</label>
           </div>
         </div>
-        <div class="m2m-wb-log">${this.escape_html(actorLines || this.lastLog)}</div>
+        <div class="m2m-wb-log">${this.escape_html(actorLines ? `${this.lastLog}\n${actorLines}` : this.lastLog)}</div>
       `
       this.bind_test_actions()
       return
     }
 
-    // Auto & Export (A1, A4, .m2m.zip, Portable Player)
+    const workerBusy = this.activeWorkerAbort !== null
     this.bodyEl.innerHTML = `
       <div class="m2m-wb-card">
         <strong>Automation Recipe (A1) &amp; Validation (A4)</strong>
         <div class="m2m-wb-row">
-          <button type="button" class="m2m-wb-btn primary" id="wb-auto-analyze">Analyze &amp; Preview</button>
+          <button type="button" class="m2m-wb-btn primary" id="wb-auto-analyze" ${workerBusy ? 'disabled' : ''}>Analyze (Worker)</button>
           <button type="button" class="m2m-wb-btn" id="wb-auto-apply" ${this.lastProposal !== null ? '' : 'disabled'}>Apply Selected</button>
           <button type="button" class="m2m-wb-btn" id="wb-auto-undo" ${this.automation.can_undo() ? '' : 'disabled'}>Undo</button>
         </div>
         <div class="m2m-wb-row">
-          <button type="button" class="m2m-wb-btn" id="wb-auto-batch">Run Batch</button>
+          <button type="button" class="m2m-wb-btn" id="wb-auto-batch" ${workerBusy ? 'disabled' : ''}>Run Batch</button>
           <button type="button" class="m2m-wb-btn" id="wb-preflight-val">Preflight Validate (A4)</button>
+          <button type="button" class="m2m-wb-btn" id="wb-cancel-auto-worker" ${workerBusy ? '' : 'disabled'}>Cancel</button>
         </div>
       </div>
       <div class="m2m-wb-card">
@@ -473,6 +607,44 @@ export class MotionCombatWorkbench {
     `
   }
 
+  private read_tail_curve_from_form (parentBone: Bone): Vector3[] {
+    const segInput = this.bodyEl?.querySelector<HTMLInputElement>('#wb-tail-segs')
+    const lenInput = this.bodyEl?.querySelector<HTMLInputElement>('#wb-tail-len')
+    const droopInput = this.bodyEl?.querySelector<HTMLInputElement>('#wb-tail-droop')
+    const radInput = this.bodyEl?.querySelector<HTMLInputElement>('#wb-tail-rad')
+    const dxInput = this.bodyEl?.querySelector<HTMLInputElement>('#wb-tail-dx')
+    const dyInput = this.bodyEl?.querySelector<HTMLInputElement>('#wb-tail-dy')
+    const dzInput = this.bodyEl?.querySelector<HTMLInputElement>('#wb-tail-dz')
+    const tipCheckbox = this.bodyEl?.querySelector<HTMLInputElement>('#wb-tail-tip')
+    const parentSelect = this.bodyEl?.querySelector<HTMLSelectElement>('#wb-tail-parent')
+
+    this.tailFormState.parentBoneName = parentSelect?.value ?? parentBone.name
+    this.tailFormState.segmentCount = Math.max(2, Math.min(12, Number(segInput?.value ?? this.tailFormState.segmentCount) || 4))
+    this.tailFormState.lengthMeters = Math.max(0.2, Number(lenInput?.value ?? this.tailFormState.lengthMeters) || 0.9)
+    this.tailFormState.droopMeters = Number(droopInput?.value ?? this.tailFormState.droopMeters) || 0
+    this.tailFormState.influenceRadius = Math.max(0.08, Number(radInput?.value ?? this.tailFormState.influenceRadius) || 0.45)
+    this.tailFormState.direction = [
+      Number(dxInput?.value ?? this.tailFormState.direction[0]) || 0,
+      Number(dyInput?.value ?? this.tailFormState.direction[1]) || 0,
+      Number(dzInput?.value ?? this.tailFormState.direction[2]) || -1
+    ]
+    this.tailFormState.includeTerminalTipBone = tipCheckbox?.checked ?? this.tailFormState.includeTerminalTipBone
+
+    parentBone.updateMatrixWorld(true)
+    const origin = parentBone.getWorldPosition(new Vector3())
+    const dir = new Vector3(...this.tailFormState.direction)
+    if (dir.lengthSq() < 1e-6) dir.set(0, 0, -1)
+    dir.normalize()
+
+    const L = this.tailFormState.lengthMeters
+    const droop = this.tailFormState.droopMeters
+    return [
+      origin.clone().addScaledVector(dir, L * 0.1),
+      origin.clone().addScaledVector(dir, L * 0.55).add(new Vector3(0, -droop * 0.45, 0)),
+      origin.clone().addScaledVector(dir, L).add(new Vector3(0, -droop, 0))
+    ]
+  }
+
   private bind_rig_actions (): void {
     this.bodyEl?.querySelector('#wb-refresh-rig')?.addEventListener('click', () => {
       this.sync_from_host()
@@ -486,25 +658,58 @@ export class MotionCombatWorkbench {
         return
       }
       const skel = meshes[0].skeleton
-      const pelvis = skel.bones.find((b) => /hips|pelvis/i.test(b.name)) ?? skel.bones[0]
-      pelvis.updateMatrixWorld(true)
-      const pPos = pelvis.getWorldPosition(new Vector3())
+      const selectedName = this.bodyEl?.querySelector<HTMLSelectElement>('#wb-tail-parent')?.value
+      const parentBone = skel.bones.find((b) => b.name === selectedName) ??
+        skel.bones.find((b) => /hips|pelvis/i.test(b.name)) ??
+        skel.bones[0]
+      const curvePoints = this.read_tail_curve_from_form(parentBone)
       try {
         const res = this.tailBuilder.create_tail(skel, meshes, this.registry, {
-          parentBone: pelvis,
-          curvePoints: [
-            pPos.clone().add(new Vector3(0, 0, -0.1)),
-            pPos.clone().add(new Vector3(0, -0.05, -0.45)),
-            pPos.clone().add(new Vector3(0, -0.1, -0.8))
-          ],
-          segmentCount: 3,
-          influenceRadiusMeters: 0.45,
-          includeTerminalTipBone: true
+          parentBone,
+          curvePoints,
+          segmentCount: this.tailFormState.segmentCount,
+          influenceRadiusMeters: this.tailFormState.influenceRadius,
+          includeTerminalTipBone: this.tailFormState.includeTerminalTipBone
         })
         this.sync_from_host()
         this.log(`Created tail "${res.chainDefinition.label}" (${res.createdBones.length} bones, ${res.affectedVertexCount} vertices weighted).`)
       } catch (err) {
         this.log(`Tail skipped: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    })
+
+    this.bodyEl?.querySelector('#wb-resample-tail')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      const chain = this.tailBuilder.get_chains()[0]
+      if (meshes.length === 0 || chain === undefined) return
+      const skel = meshes[0].skeleton
+      const firstBone = this.registry.get_bone_by_id(chain.boneIds[0])
+      const parentBone = (firstBone?.parent as Bone | null) ?? skel.bones[0]
+      const curvePoints = this.read_tail_curve_from_form(parentBone)
+      try {
+        const res = this.tailBuilder.resample_tail(
+          chain.chainId,
+          this.tailFormState.segmentCount,
+          curvePoints,
+          this.tailFormState.influenceRadius,
+          skel,
+          meshes,
+          this.registry
+        )
+        this.sync_from_host()
+        this.log(`Resampled tail to ${res.deformingBoneIds.length} segment(s).`)
+      } catch (err) {
+        this.log(`Resample failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    })
+
+    this.bodyEl?.querySelector('#wb-delete-tail')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      const chain = this.tailBuilder.get_chains()[0]
+      if (meshes.length === 0 || chain === undefined) return
+      if (this.tailBuilder.delete_tail(chain.chainId, meshes[0].skeleton, meshes, this.registry)) {
+        this.sync_from_host()
+        this.log(`Deleted tail "${chain.label}".`)
       }
     })
 
@@ -525,6 +730,13 @@ export class MotionCombatWorkbench {
     this.bodyEl?.querySelector<HTMLInputElement>('#wb-toggle-dynamics')?.addEventListener('change', (e) => {
       this.runtime.enableSecondaryMotion = (e.target as HTMLInputElement).checked
     })
+
+    this.bodyEl?.querySelector('#wb-cancel-worker')?.addEventListener('click', () => {
+      this.activeWorkerAbort?.abort()
+      this.activeWorkerAbort = null
+      this.log('Cancelled worker contact analysis job.')
+    })
+
     this.bodyEl?.querySelector('#wb-detect-contacts')?.addEventListener('click', () => {
       const meshes = this.host.get_active_skinned_meshes()
       const clipId = this.host.get_current_clip_id()
@@ -536,7 +748,7 @@ export class MotionCombatWorkbench {
       }
       const skel = meshes[0].skeleton
       const restPose = PoseAdapter.capture_rest_pose(skel, this.registry)
-      const summary = ContactAnalyzer.analyze_clip({
+      const workerInput = ContactAnalyzer.build_worker_input({
         clip,
         clipId: clipId!,
         skeleton: skel,
@@ -545,12 +757,25 @@ export class MotionCombatWorkbench {
         profile,
         existingTracks: this.project.contactTracks
       })
-      for (const tr of summary.tracks) {
-        const idx = this.project.contactTracks.findIndex((t) => t.clipId === tr.clipId && t.limbId === tr.limbId)
-        if (idx >= 0) this.project.contactTracks[idx] = tr
-        else this.project.contactTracks.push(tr)
-      }
-      this.log(`Detected ${summary.tracks.length} contact track(s) [${summary.inferredInterpretation}, speed=${summary.suggestedTravelSpeedMps} m/s, slip=${summary.metrics.beforeSlipMeters}m -> ${summary.metrics.afterSlipMeters}m].`)
+
+      const ac = new AbortController()
+      this.activeWorkerAbort = ac
+      this.render()
+
+      void AutomationWorkerClient.analyze_contacts(workerInput, ac.signal)
+        .then((out) => {
+          this.activeWorkerAbort = null
+          for (const tr of out.tracks) {
+            const idx = this.project.contactTracks.findIndex((t) => t.clipId === tr.clipId && t.limbId === tr.limbId)
+            if (idx >= 0) this.project.contactTracks[idx] = tr
+            else this.project.contactTracks.push(tr)
+          }
+          this.log(`Worker analyzed ${out.tracks.length} contact track(s) [${workerInput.interpretation}, speed=${workerInput.suggestedTravelSpeedMps} m/s, slip=${out.beforeSlipMeters}m -> ${out.afterSlipMeters}m].`)
+        })
+        .catch((err) => {
+          this.activeWorkerAbort = null
+          this.log(err instanceof Error ? err.message : String(err))
+        })
     })
 
     this.bodyEl?.querySelector('#wb-bake-clip')?.addEventListener('click', () => {
@@ -579,9 +804,38 @@ export class MotionCombatWorkbench {
         enableGrounding: this.runtime.enableGrounding,
         enableSecondaryMotion: this.runtime.enableSecondaryMotion
       })
+      this.lastBakedClip = result.bakedClip
       this.project.bakes.push(result.record)
-      this.log(`Baked "${result.bakedClip.name}" (${result.bakedClip.tracks.length} tracks, endpointErr=${result.record.endpointErrorMax}m).`)
+      this.log(`Baked "${result.bakedClip.name}" (${result.bakedClip.tracks.length} tracks, endpointErr=${result.record.endpointErrorMax}m). Ready to download as GLB or FBX.`)
     })
+
+    this.bodyEl?.querySelector('#wb-download-baked-glb')?.addEventListener('click', () => {
+      if (this.lastBakedClip === null || this.host.export_baked_clip === undefined) return
+      void this.host.export_baked_clip(this.lastBakedClip, 'glb', this.lastBakedClip.name)
+        .then(() => { this.log(`Exported baked GLB "${this.lastBakedClip!.name}.glb".`) })
+        .catch((err) => { this.log(`GLB export error: ${err instanceof Error ? err.message : String(err)}`) })
+    })
+
+    this.bodyEl?.querySelector('#wb-download-baked-fbx')?.addEventListener('click', () => {
+      if (this.lastBakedClip === null || this.host.export_baked_clip === undefined) return
+      void this.host.export_baked_clip(this.lastBakedClip, 'fbx', this.lastBakedClip.name)
+        .then(() => { this.log(`Exported baked FBX "${this.lastBakedClip!.name}.fbx".`) })
+        .catch((err) => { this.log(`FBX export error: ${err instanceof Error ? err.message : String(err)}`) })
+    })
+  }
+
+  private resolve_active_weapon_object (): { object: Object3D, name: string, parentBone: Bone | null } | null {
+    if (this.importedWeaponObject !== null) {
+      const skel = this.host.get_active_skinned_meshes()[0]?.skeleton
+      const bone = skel?.bones.find((b) => b.name === this.weaponConfirmState.parentBoneName) ?? null
+      return { object: this.importedWeaponObject, name: this.importedWeaponName || 'imported_weapon', parentBone: bone }
+    }
+    const attached = this.host.get_attached_props?.() ?? []
+    if (attached.length > 0) {
+      const first = attached[0]
+      return { object: first.object, name: first.name, parentBone: first.parentBone }
+    }
+    return null
   }
 
   private bind_combat_actions (): void {
@@ -591,15 +845,57 @@ export class MotionCombatWorkbench {
         this.log('Load a skinned mesh first.')
         return
       }
-      const proposal = ColliderFitter.propose_colliders_and_hurtboxes({
+      const workerInput = ColliderFitter.build_worker_input({
         meshes,
         skeleton: meshes[0].skeleton,
         registry: this.registry
       })
-      if (this.project.combatProfiles[0] !== undefined) {
-        this.project.combatProfiles[0].hurtboxes = proposal.hurtboxes
-      }
-      this.log(`Fitted ${proposal.hurtboxes.length} hurtbox(es), ${proposal.secondaryColliders.length} physics collider(s), ${proposal.anatomicalTraces.length} anatomical strike trace(s).`)
+      const ac = new AbortController()
+      this.activeWorkerAbort = ac
+      this.render()
+
+      void AutomationWorkerClient.fit_colliders(workerInput, ac.signal)
+        .then((out) => {
+          this.activeWorkerAbort = null
+          if (this.project.combatProfiles[0] !== undefined) {
+            this.project.combatProfiles[0].hurtboxes = out.hurtboxes
+          }
+          if (this.project.secondaryMotionProfiles[0]?.chains[0] !== undefined) {
+            this.project.secondaryMotionProfiles[0].chains[0].colliders = out.secondaryColliders
+          }
+          this.log(`Worker fitted ${out.hurtboxes.length} hurtbox(es), ${out.secondaryColliders.length} collider(s), ${out.anatomicalTraces.length} anatomical trace(s).`)
+        })
+        .catch((err) => {
+          this.activeWorkerAbort = null
+          this.log(err instanceof Error ? err.message : String(err))
+        })
+    })
+
+    const fileInput = this.bodyEl?.querySelector<HTMLInputElement>('#wb-import-weapon-input')
+    this.bodyEl?.querySelector('#wb-import-weapon-btn')?.addEventListener('click', () => {
+      fileInput?.click()
+    })
+    fileInput?.addEventListener('change', () => {
+      const file = fileInput.files?.[0]
+      if (file === undefined) return
+      void file.arrayBuffer().then(async (buf) => {
+        const loader = new GLTFLoader()
+        const gltf = await loader.parseAsync(buf, '')
+        this.importedWeaponObject = gltf.scene
+        this.importedWeaponName = file.name.replace(/\.[^.]+$/, '')
+        const meshes = this.host.get_active_skinned_meshes()
+        const skel = meshes[0]?.skeleton
+        const bone = skel?.bones.find((b) => b.name === this.weaponConfirmState.parentBoneName) ??
+          skel?.bones.find((b) => /right.*hand|hand.*r/i.test(b.name)) ??
+          skel?.bones[0]
+        if (bone !== undefined) {
+          bone.add(gltf.scene)
+          this.weaponConfirmState.parentBoneName = bone.name
+        }
+        this.log(`Imported weapon "${file.name}". Click "Inspect Weapon Geometry" to compute grip & tip anchors.`)
+      }).catch((err) => {
+        this.log(`Weapon import failed: ${err instanceof Error ? err.message : String(err)}`)
+      })
     })
 
     this.bodyEl?.querySelector('#wb-prepare-weapon')?.addEventListener('click', () => {
@@ -608,29 +904,113 @@ export class MotionCombatWorkbench {
         this.log('Load a rigged character first.')
         return
       }
-      const swordGeo = new BoxGeometry(0.08, 0.9, 0.04)
-      const swordMesh = new Mesh(swordGeo, new MeshBasicMaterial())
+      const weapon = this.resolve_active_weapon_object()
+      if (weapon === null) {
+        this.log('No weapon equipped or imported. Attach a prop in the Props dock or click "Import Weapon GLB" first.')
+        return
+      }
+
       const skel = meshes[0].skeleton
-      const hand = skel.bones.find((b) => /right.*hand|hand.*r/i.test(b.name)) ?? skel.bones[0]
+      const selectedBoneName = this.bodyEl?.querySelector<HTMLSelectElement>('#wb-wp-bone')?.value ?? weapon.parentBone?.name
+      const hand = skel.bones.find((b) => b.name === selectedBoneName) ?? weapon.parentBone ?? skel.bones[0]
+      const weaponClass = (this.bodyEl?.querySelector<HTMLSelectElement>('#wb-wp-class')?.value ?? 'sword') as WeaponPreparationProposal['weaponClass']
       const clipId = this.host.get_current_clip_id()
       const clip = clipId !== null ? this.host.get_active_clips().get(clipId) : undefined
-      const prep = ColliderFitter.prepare_weapon({
-        weaponMesh: swordMesh,
-        weaponId: 'sword_default',
-        weaponClass: 'sword',
-        parentBoneId: this.registry.get_bone_id(hand) ?? hand.name,
-        parentBoneName: hand.name,
-        sampleClip: clip,
-        skeleton: skel,
-        registry: this.registry,
-        restPose: PoseAdapter.capture_rest_pose(skel, this.registry)
-      })
-      this.project.attachments = [prep.gripAnchor, prep.tipAnchor]
-      this.equipment.set_anchors(this.project.attachments)
-      if (this.project.combatProfiles[0] !== undefined) {
-        this.project.combatProfiles[0].traces = [prep.traceDefinition]
+
+      try {
+        const prep = ColliderFitter.prepare_weapon({
+          weaponMesh: weapon.object,
+          weaponId: weapon.name,
+          weaponClass,
+          parentBoneId: this.registry.get_bone_id(hand) ?? hand.name,
+          parentBoneName: hand.name,
+          sampleClip: clip,
+          skeleton: skel,
+          registry: this.registry,
+          restPose: PoseAdapter.capture_rest_pose(skel, this.registry)
+        })
+        this.lastWeaponProposal = prep
+        this.weaponConfirmState = {
+          weaponClass,
+          parentBoneName: hand.name,
+          grip: [...prep.gripAnchor.localTransform.position],
+          tip: [...prep.tipAnchor.localTransform.position],
+          radius: prep.traceDefinition.radiusMeters
+        }
+        this.log(`Inspected "${weapon.name}" (${prep.traceDefinition.spatialSamples} spheres, axis=[${prep.principalAxisLocal.join(',')}], ${prep.suggestedAttackWindows.length} suggested window(s)). Adjust grip/tip if needed and click Confirm.`)
+      } catch (err) {
+        this.log(`Inspect weapon failed: ${err instanceof Error ? err.message : String(err)}`)
       }
-      this.log(`Prepared sword trace (${prep.traceDefinition.spatialSamples} swept spheres, ${prep.suggestedAttackWindows.length} suggested window(s)).`)
+    })
+
+    this.bodyEl?.querySelector('#wb-confirm-weapon')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      if (meshes.length === 0) return
+      const skel = meshes[0].skeleton
+      const boneName = this.bodyEl?.querySelector<HTMLSelectElement>('#wb-wp-bone')?.value ?? this.weaponConfirmState.parentBoneName
+      const bone = skel.bones.find((b) => b.name === boneName) ?? skel.bones[0]
+      const boneId = this.registry.get_bone_id(bone) ?? bone.name
+
+      const grip: [number, number, number] = [
+        Number(this.bodyEl?.querySelector<HTMLInputElement>('#wb-wp-gx')?.value ?? 0) || 0,
+        Number(this.bodyEl?.querySelector<HTMLInputElement>('#wb-wp-gy')?.value ?? 0) || 0,
+        Number(this.bodyEl?.querySelector<HTMLInputElement>('#wb-wp-gz')?.value ?? 0) || 0
+      ]
+      const tip: [number, number, number] = [
+        Number(this.bodyEl?.querySelector<HTMLInputElement>('#wb-wp-tx')?.value ?? 0) || 0,
+        Number(this.bodyEl?.querySelector<HTMLInputElement>('#wb-wp-ty')?.value ?? 0.85) || 0,
+        Number(this.bodyEl?.querySelector<HTMLInputElement>('#wb-wp-tz')?.value ?? 0) || 0
+      ]
+      const radius = Math.max(0.02, Number(this.bodyEl?.querySelector<HTMLInputElement>('#wb-wp-rad')?.value ?? 0.12) || 0.12)
+
+      this.weaponConfirmState = {
+        weaponClass: (this.bodyEl?.querySelector<HTMLSelectElement>('#wb-wp-class')?.value ?? 'sword') as WeaponPreparationProposal['weaponClass'],
+        parentBoneName: bone.name,
+        grip,
+        tip,
+        radius
+      }
+
+      const gripAnchor = EquipmentManager.create_anchor({
+        anchorId: 'anc_main_grip',
+        label: 'Confirmed Weapon Grip',
+        parentBoneId: boneId,
+        exportBoneName: bone.name,
+        semanticRole: 'main-hand',
+        position: grip
+      })
+      const tipAnchor = EquipmentManager.create_anchor({
+        anchorId: 'anc_main_tip',
+        label: 'Confirmed Weapon Tip',
+        parentBoneId: boneId,
+        exportBoneName: bone.name,
+        semanticRole: 'weapon-tip',
+        position: tip
+      })
+
+      this.project.attachments = [gripAnchor, tipAnchor]
+      this.equipment.set_anchors(this.project.attachments)
+
+      if (this.project.combatProfiles[0] !== undefined) {
+        const len = new Vector3(...grip).distanceTo(new Vector3(...tip))
+        this.project.combatProfiles[0].traces = [
+          {
+            traceId: 'tr_main_weapon',
+            label: `${this.lastWeaponProposal?.weaponClass ?? 'Weapon'} Trace`,
+            startAnchorId: gripAnchor.anchorId,
+            endAnchorId: tipAnchor.anchorId,
+            shapeType: 'swept-sphere',
+            radiusMeters: radius,
+            spatialSamples: Math.max(3, Math.min(10, Math.ceil(len / (radius * 1.5)))),
+            maxTemporalSubsteps: 8,
+            maxArcAngleRadians: 0.22,
+            repeatPolicy: 'once-per-strike',
+            rearmIntervalSeconds: 0.25,
+            respectEnvironmentOcclusion: true
+          }
+        ]
+      }
+      this.log(`Confirmed weapon anchors on "${bone.name}" (radius=${radius}m).`)
     })
   }
 
@@ -708,11 +1088,28 @@ export class MotionCombatWorkbench {
       }
     }
 
+    this.bodyEl?.querySelector('#wb-cancel-auto-worker')?.addEventListener('click', () => {
+      this.activeWorkerAbort?.abort()
+      this.activeWorkerAbort = null
+      this.log('Cancelled worker automation job.')
+    })
+
     this.bodyEl?.querySelector('#wb-auto-analyze')?.addEventListener('click', () => {
       try {
         const ctx = buildContext()
-        this.lastProposal = this.automation.preview(ctx, this.activeRecipe)
-        this.log(`Preview ready: ${this.lastProposal.contactAnalyses.length} clip analyses, score=${this.lastProposal.preflightValidation?.score ?? 100}.`)
+        const ac = new AbortController()
+        this.activeWorkerAbort = ac
+        this.render()
+        void this.automation.preview_async(ctx, this.activeRecipe, ac.signal)
+          .then((proposal) => {
+            this.activeWorkerAbort = null
+            this.lastProposal = proposal
+            this.log(`Worker preview ready: ${proposal.contactAnalyses.length} clip analyses, score=${proposal.preflightValidation?.score ?? 100}.`)
+          })
+          .catch((err) => {
+            this.activeWorkerAbort = null
+            this.log(err instanceof Error ? err.message : String(err))
+          })
       } catch (err) {
         this.log(err instanceof Error ? err.message : String(err))
       }
@@ -742,13 +1139,21 @@ export class MotionCombatWorkbench {
       try {
         const ctx = buildContext()
         const clipIds = Array.from(ctx.clips.keys())
+        const ac = new AbortController()
+        this.activeWorkerAbort = ac
+        this.render()
         void this.automation.batch({
           context: ctx,
           recipe: this.activeRecipe,
-          itemClipIds: clipIds
+          itemClipIds: clipIds,
+          signal: ac.signal
         }).then(({ report, updatedProject }) => {
+          this.activeWorkerAbort = null
           this.project = updatedProject
           this.log(`Batch finished: ${report.successCount} ok, ${report.failureCount} failed, score=${report.validationScore}.`)
+        }).catch((err) => {
+          this.activeWorkerAbort = null
+          this.log(err instanceof Error ? err.message : String(err))
         })
       } catch (err) {
         this.log(err instanceof Error ? err.message : String(err))
@@ -760,27 +1165,84 @@ export class MotionCombatWorkbench {
         const ctx = buildContext()
         const report = this.automation.validate(ctx)
         this.log(`Preflight ${report.passed ? 'PASSED' : 'FAILED'} (score=${report.score}, issues=${report.issues.length}).`)
-        void GltfOptimizer
       } catch (err) {
         this.log(err instanceof Error ? err.message : String(err))
       }
     })
 
+    const buildAssetsForPackage = async (): Promise<Map<string, Uint8Array>> => {
+      const blobs = new Map<string, Uint8Array>()
+      const extraClips = this.lastBakedClip !== null ? [this.lastBakedClip] : []
+      const glbBytes = await this.host.build_character_glb_bytes?.(extraClips)
+      if (glbBytes !== null && glbBytes !== undefined && glbBytes.byteLength > 0) {
+        blobs.set('character.glb', glbBytes)
+        const hash = compute_content_hash(`${glbBytes.byteLength}_${this.project.rigs[0]?.rigId ?? 'rig'}`)
+        const existingIdx = this.project.assets.findIndex((a) => a.assetId === 'char_main')
+        const entry = {
+          assetId: 'char_main',
+          kind: 'character' as const,
+          path: 'character.glb',
+          format: 'glb' as const,
+          hash
+        }
+        if (existingIdx >= 0) this.project.assets[existingIdx] = entry
+        else this.project.assets.push(entry)
+      }
+      return blobs
+    }
+
     this.bodyEl?.querySelector('#wb-save-project')?.addEventListener('click', () => {
-      void ProjectArchive.pack(this.project).then((bytes) => {
-        this.trigger_download(bytes, `${this.project.name.replace(/\s+/g, '_')}.m2m.zip`, 'application/zip')
-        this.log(`Saved .m2m.zip (${bytes.byteLength} bytes).`)
-      })
+      void buildAssetsForPackage()
+        .then((blobs) => ProjectArchive.pack(this.project, blobs))
+        .then((bytes) => {
+          this.trigger_download(bytes, `${this.project.name.replace(/\s+/g, '_')}.m2m.zip`, 'application/zip')
+          this.log(`Saved .m2m.zip (${bytes.byteLength} bytes).`)
+        })
+        .catch((err) => {
+          this.log(`Save failed: ${err instanceof Error ? err.message : String(err)}`)
+        })
     })
 
     this.bodyEl?.querySelector('#wb-export-player')?.addEventListener('click', () => {
-      void PortablePlayerPackager.export_package(this.project, {
-        recordedInputs: this.playtest.get_recorded_frames()
-      }).then((bytes) => {
-        this.trigger_download(bytes, `${this.project.name.replace(/\s+/g, '_')}_player.zip`, 'application/zip')
-        this.log(`Exported playable web package (${bytes.byteLength} bytes). Serve over HTTP to launch.`)
-      })
+      void buildAssetsForPackage()
+        .then((blobs) => PortablePlayerPackager.export_package(this.project, {
+          recordedInputs: this.playtest.get_recorded_frames(),
+          assetBlobs: blobs
+        }))
+        .then((bytes) => {
+          this.trigger_download(bytes, `${this.project.name.replace(/\s+/g, '_')}_player.zip`, 'application/zip')
+          this.log(`Exported standalone 3D playable package (${bytes.byteLength} bytes, character.glb=${this.project.assets.some((a) => a.kind === 'character') ? 'included' : 'fallback'}). Serve over HTTP to launch.`)
+        })
+        .catch((err) => {
+          this.log(`Package export failed: ${err instanceof Error ? err.message : String(err)}`)
+        })
     })
+  }
+
+  private map_contact_tracks_for_actor (
+    sourceProfile: RigCapabilityProfile,
+    targetProfile: RigCapabilityProfile,
+    clipId: string
+  ): Map<string, ContactTrack> {
+    const out = new Map<string, ContactTrack>()
+    const matching = this.project.contactTracks.filter((t) => t.clipId === clipId)
+    const tracksToUse = matching.length > 0 ? matching : this.project.contactTracks
+
+    for (const track of tracksToUse) {
+      const direct = targetProfile.supportLimbs.find((l) => l.limbId === track.limbId)
+      if (direct !== undefined) {
+        out.set(direct.limbId, { ...track })
+        continue
+      }
+      const sourceLimb = sourceProfile.supportLimbs.find((l) => l.limbId === track.limbId)
+      if (sourceLimb?.exportAlias !== undefined) {
+        const aliasMatch = targetProfile.supportLimbs.find((l) => l.exportAlias === sourceLimb.exportAlias)
+        if (aliasMatch !== undefined) {
+          out.set(aliasMatch.limbId, { ...track, limbId: aliasMatch.limbId })
+        }
+      }
+    }
+    return out
   }
 
   private launch_test_scenario (): void {
@@ -841,6 +1303,9 @@ export class MotionCombatWorkbench {
     }
     this.project.scenarios = [scenario]
 
+    const playerContacts = this.map_contact_tracks_for_actor(profile, profile, defaultClipId)
+    const targetContacts = this.map_contact_tracks_for_actor(profile, targetProfile, defaultClipId)
+
     this.playtest.setup_scenario(scenario, [
       {
         actorId: 'actor_player',
@@ -856,7 +1321,7 @@ export class MotionCombatWorkbench {
         secondaryProfile: sec,
         equipment: this.equipment,
         clips,
-        contactTracks: new Map(),
+        contactTracks: playerContacts,
         defaultClipId
       },
       {
@@ -873,7 +1338,7 @@ export class MotionCombatWorkbench {
         secondaryProfile: sec,
         equipment: new EquipmentManager(),
         clips,
-        contactTracks: new Map(),
+        contactTracks: targetContacts,
         defaultClipId
       }
     ])
@@ -883,7 +1348,7 @@ export class MotionCombatWorkbench {
       scene.add(this.debugOverlayGroup)
     }
     this.testModeActive = true
-    this.log('Test Mode launched (2 actors, diagnostic floor/ramp/step).')
+    this.log(`Test Mode launched (2 actors, playerContacts=${playerContacts.size}, targetContacts=${targetContacts.size}).`)
   }
 
   private update_3d_diagnostics (): void {

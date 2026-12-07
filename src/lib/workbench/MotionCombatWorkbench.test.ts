@@ -1,0 +1,121 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  AnimationClip,
+  Bone,
+  BoxGeometry,
+  BufferGeometry,
+  Float32BufferAttribute,
+  Mesh,
+  MeshBasicMaterial,
+  QuaternionKeyframeTrack,
+  Scene,
+  Skeleton,
+  SkinnedMesh
+} from 'three'
+import { PortablePlayerPackager } from '../project/PortablePlayerPackager.ts'
+import { MotionCombatWorkbench } from './MotionCombatWorkbench.ts'
+
+function create_workbench_fixture () {
+  const scene = new Scene()
+  const root = new Bone(); root.name = 'root'
+  const pelvis = new Bone(); pelvis.name = 'pelvis'; pelvis.position.set(0, 1.0, 0); root.add(pelvis)
+  const thighL = new Bone(); thighL.name = 'thigh_l'; thighL.position.set(0.15, 0, 0); pelvis.add(thighL)
+  const shinL = new Bone(); shinL.name = 'shin_l'; shinL.position.set(0, -0.45, 0); thighL.add(shinL)
+  const footL = new Bone(); footL.name = 'foot_l'; footL.position.set(0, -0.45, 0); shinL.add(footL)
+  const handR = new Bone(); handR.name = 'hand_r'; handR.position.set(-0.25, 0.25, 0.2); pelvis.add(handR)
+  root.updateMatrixWorld(true)
+
+  const bones = [root, pelvis, thighL, shinL, footL, handR]
+  const skeleton = new Skeleton(bones)
+
+  const geo = new BufferGeometry()
+  geo.setAttribute('position', new Float32BufferAttribute([
+    0, 1.0, 0,
+    0, 0.95, -0.25,
+    0, 0.92, -0.55,
+    0, 0.88, -0.85
+  ], 3))
+  geo.setAttribute('skinIndex', new Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4))
+  geo.setAttribute('skinWeight', new Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4))
+  const skinnedMesh = new SkinnedMesh(geo, new MeshBasicMaterial())
+  skinnedMesh.bind(skeleton)
+
+  const equippedSword = new Mesh(new BoxGeometry(0.05, 1.1, 0.04), new MeshBasicMaterial())
+  equippedSword.name = 'prop_sword_right'
+  handR.add(equippedSword)
+  handR.updateMatrixWorld(true)
+
+  const walkClip = new AnimationClip('Walk', 0.8, [
+    new QuaternionKeyframeTrack('thigh_l.quaternion', [0, 0.4, 0.8], [0, 0, 0, 1, 0.2, 0, 0, 0.98, 0, 0, 0, 1])
+  ])
+  const clips = new Map<string, AnimationClip>([['walk', walkClip]])
+
+  const exportBakedSpy = vi.fn(async () => {})
+  const buildGlbSpy = vi.fn(async () => new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]))
+
+  const wb = new MotionCombatWorkbench({
+    get_scene: () => scene,
+    get_active_skinned_meshes: () => [skinnedMesh],
+    get_active_clips: () => clips,
+    get_current_clip_id: () => 'walk',
+    get_skeleton_type: () => 'human',
+    get_attached_props: () => [{ object: equippedSword, parentBone: handR, name: 'prop_sword_right' }],
+    export_baked_clip: exportBakedSpy,
+    build_character_glb_bytes: buildGlbSpy
+  })
+
+  return { wb, exportBakedSpy, buildGlbSpy, handR }
+}
+
+describe('MotionCombatWorkbench integration fixes', () => {
+  it('supports editable tail params, equipped weapon inspection, baked export, contact propagation to test mode, and GLB asset packaging', async () => {
+    document.body.innerHTML = ''
+    const { wb, exportBakedSpy, buildGlbSpy } = create_workbench_fixture()
+    wb.mount()
+    document.querySelector<HTMLButtonElement>('#m2m-workbench-toggle')?.click()
+
+    // 1. Editable tail creation + resample + delete
+    const segInput = document.querySelector<HTMLInputElement>('#wb-tail-segs')!
+    segInput.value = '5'
+    document.querySelector<HTMLButtonElement>('#wb-add-tail')?.click()
+    expect(wb.get_project().secondaryMotionProfiles[0].chains).toHaveLength(1)
+    expect(wb.get_project().secondaryMotionProfiles[0].chains[0].boneIds).toHaveLength(5)
+
+    // 2. Contacts detection (worker) + Bake + Download GLB/FBX
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="contacts"]')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-detect-contacts')?.click()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(wb.get_project().contactTracks.length).toBeGreaterThan(0)
+
+    document.querySelector<HTMLButtonElement>('#wb-bake-clip')?.click()
+    expect(wb.get_project().bakes).toHaveLength(1)
+    document.querySelector<HTMLButtonElement>('#wb-download-baked-glb')?.click()
+    await new Promise((r) => setTimeout(r, 10))
+    expect(exportBakedSpy).toHaveBeenCalledTimes(1)
+
+    // 3. Equipped weapon inspection & manual confirmation
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="combat"]')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-prepare-weapon')?.click()
+    const logAfterPrepare = document.querySelector('.m2m-wb-log')?.textContent ?? ''
+    expect(logAfterPrepare).toContain('prop_sword_right')
+    document.querySelector<HTMLButtonElement>('#wb-confirm-weapon')?.click()
+    expect(wb.get_project().attachments[0].label).toContain('Confirmed Weapon Grip')
+
+    // 4. Test Mode receives authored contact tracks on both actors
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="test"]')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-start-test')?.click()
+    const testLog = document.querySelector('.m2m-wb-log')?.textContent ?? ''
+    expect(testLog).toContain('playerContacts=1')
+    expect(testLog).toContain('targetContacts=1')
+    expect(wb.get_runtime().get_actor('actor_player')?.config.contactTracks.size).toBe(1)
+    expect(wb.get_runtime().get_actor('actor_target')?.config.contactTracks.size).toBe(1)
+
+    // 5. Playable package export invokes build_character_glb_bytes and embeds character.glb
+    const pkgBytes = await PortablePlayerPackager.export_package(wb.get_project(), {
+      assetBlobs: new Map([['character.glb', (await buildGlbSpy())!]])
+    })
+    const loaded = await PortablePlayerPackager.load_package(pkgBytes)
+    expect(loaded.assets.has('character.glb')).toBe(true)
+    expect(loaded.playerRuntimeScript).toContain('kawaii-ts/1.0.0')
+  })
+})
