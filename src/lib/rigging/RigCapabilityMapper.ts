@@ -1,4 +1,4 @@
-import { type Bone, type Skeleton, Vector3 } from 'three'
+import { type Bone, type Skeleton, type SkinnedMesh, Vector3 } from 'three'
 import {
   type CapabilityDiagnostic,
   type CapabilityValidationReport,
@@ -6,6 +6,7 @@ import {
   type RigCapabilityProfile,
   type SupportLimb
 } from '../project/ProjectSchema.ts'
+import { type AnatomyAnalysisReport, CharacterAnatomyAnalyzer } from './CharacterAnatomyAnalyzer.ts'
 import { RigIdentityRegistry } from './RigIdentityRegistry.ts'
 
 function find_bone_matching (bones: Bone[], patterns: RegExp[]): Bone | undefined {
@@ -68,6 +69,14 @@ function build_limb_from_root (
  * Reports exact supported capabilities and missing mappings rather than assuming all rigs fit a human mannequin.
  */
 export class RigCapabilityMapper {
+  public static analyze_anatomy (
+    skeleton: Skeleton,
+    registry: RigIdentityRegistry,
+    skinnedMeshes: SkinnedMesh[] = []
+  ): AnatomyAnalysisReport {
+    return CharacterAnatomyAnalyzer.analyze(skeleton, registry, skinnedMeshes)
+  }
+
   public static build_profile (
     skeleton: Skeleton,
     registry: RigIdentityRegistry,
@@ -75,6 +84,7 @@ export class RigCapabilityMapper {
       secondaryChainIds?: string[]
       attachmentAnchorIds?: string[]
       hurtboxIds?: string[]
+      skinnedMeshes?: SkinnedMesh[]
     }
   ): RigCapabilityProfile {
     const bones = skeleton.bones
@@ -115,12 +125,23 @@ export class RigCapabilityMapper {
       supportLimbs.push(build_limb_from_root('limb_front_right_leg', 'Front Right Leg', frontRightLeg, bones, registry, 'contact_fr'))
     }
 
+    // Fallback to Universal Rig Intelligence (topology + symmetry + position) when names are non-standard
+    let resolvedRootId = rootBone !== undefined ? (registry.get_bone_id(rootBone) ?? rootBone.name) : ''
+    let resolvedPelvisId = pelvisBone !== undefined ? (registry.get_bone_id(pelvisBone) ?? pelvisBone.name) : ''
+    let finalLimbs = supportLimbs
+    if (finalLimbs.length === 0) {
+      const anatomy = CharacterAnatomyAnalyzer.analyze(skeleton, registry, options?.skinnedMeshes ?? [])
+      finalLimbs = anatomy.proposedProfile.supportLimbs
+      if (anatomy.pelvisBoneId !== '') resolvedPelvisId = anatomy.pelvisBoneId
+      if (anatomy.rootBoneId !== '') resolvedRootId = anatomy.rootBoneId
+    }
+
     const profile: RigCapabilityProfile = {
       profileId: `prof_${registry.get_rig_id()}`,
       rigId: registry.get_rig_id(),
-      rootBoneId: rootBone !== undefined ? (registry.get_bone_id(rootBone) ?? rootBone.name) : '',
-      pelvisBoneId: pelvisBone !== undefined ? (registry.get_bone_id(pelvisBone) ?? pelvisBone.name) : '',
-      supportLimbs,
+      rootBoneId: resolvedRootId,
+      pelvisBoneId: resolvedPelvisId,
+      supportLimbs: finalLimbs,
       secondaryChainIds: options?.secondaryChainIds ?? [],
       attachmentAnchorIds: options?.attachmentAnchorIds ?? [],
       hurtboxIds: options?.hurtboxIds ?? [],

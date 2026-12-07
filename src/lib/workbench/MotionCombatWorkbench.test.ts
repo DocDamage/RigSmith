@@ -123,4 +123,55 @@ describe('MotionCombatWorkbench integration fixes', () => {
     expect(loaded.assets.has('character.glb')).toBe(true)
     expect(loaded.playerRuntimeScript).toContain('kawaii-ts/1.0.0')
   })
+
+  it('exercises all Top 10 Workbench UI workflows across Rig AI, Anim Editor, Locomotion, Combat Graph, Studio, and Universal Export', () => {
+    document.body.innerHTML = ''
+    const { wb } = create_workbench_fixture()
+    wb.mount()
+    document.querySelector<HTMLButtonElement>('#m2m-workbench-toggle')?.click()
+
+    // #1 + #5: Anatomy Analyzer, Bone Chain Editor & Flight Cycle Generator
+    document.querySelector<HTMLButtonElement>('#wb-analyze-anatomy')?.click()
+    expect(wb.get_project().anatomyReports?.length).toBe(1)
+    document.querySelector<HTMLButtonElement>('#wb-apply-anatomy')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-bone-extend')?.click()
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Extended')
+    document.querySelector<HTMLButtonElement>('#wb-gen-flight')?.click()
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Generated "flight_flap"')
+
+    // #2 + #6 + #9: Anim Editor (Non-destructive Stack, Repair Assistant, Motion Matching)
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="editor"]')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-add-upper-layer')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-bake-stack')?.click()
+    expect(wb.get_project().animationStacks?.length).toBe(1)
+    document.querySelector<HTMLButtonElement>('#wb-repair-analyze')?.click()
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Quality Score=')
+    document.querySelector<HTMLButtonElement>('#wb-mm-build')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-mm-query')?.click()
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Best Match:')
+
+    // #3: Locomotion Calibration & Gait Sequence
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="contacts"]')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-calibrate-loco')?.click()
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Calibrated')
+
+    // #4: Visual Combat Graph & Analyzer
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="combat"]')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-cg-add-combo')?.click()
+    expect(wb.get_project().combatGraphs?.length).toBe(1)
+    document.querySelector<HTMLButtonElement>('#wb-cg-analyze')?.click()
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Combat Analysis:')
+
+    // #8: Multi-Character Studio & Paired Interactions
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="test"]')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-studio-paired')?.click()
+    expect(wb.get_project().pairedInteractions?.length).toBeGreaterThan(0)
+    document.querySelector<HTMLButtonElement>('#wb-studio-proportions')?.click()
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Strike height')
+
+    // #10: Universal Export Inspection
+    document.querySelector<HTMLButtonElement>('[data-wb-tab="auto"]')?.click()
+    document.querySelector<HTMLButtonElement>('#wb-inspect-export')?.click()
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('standalone-player inspection READY')
+  })
 })

@@ -9,15 +9,22 @@ import {
 } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { AnimationBaker } from '../animation-bake/AnimationBaker.ts'
+import { NonDestructiveAnimationStack } from '../animation-editor/NonDestructiveAnimationStack.ts'
+import { AnimationRepairAssistant, type AnimationQualityReport } from '../asset-analysis/AnimationRepairAssistant.ts'
 import { ColliderFitter, type WeaponPreparationProposal } from '../asset-analysis/ColliderFitter.ts'
 import { ContactAnalyzer } from '../asset-analysis/ContactAnalyzer.ts'
 import { AssetValidator } from '../asset-validation/AssetValidator.ts'
+import { UniversalExportCenter, type UniversalExportInspectionReport, type UniversalExportPreset } from '../asset-validation/UniversalExportCenter.ts'
 import { AutomationEngine, type AutomationProposal, compute_content_hash, create_default_automation_recipe } from '../automation/AutomationEngine.ts'
 import { AutomationWorkerClient, WorkerExecutionError } from '../automation/AutomationWorkerClient.ts'
+import { CombatAuthoringGraph, type CombatAnalysisReport, HitboxDebugRecorder } from '../combat/CombatAuthoringGraph.ts'
 import { EquipmentManager } from '../combat/EquipmentManager.ts'
+import { GAIT_PRESETS, LocomotionSystem, type MovementCalibrationResult, type QuadrupedGaitPreset } from '../locomotion/LocomotionSystem.ts'
+import { MotionMatchingEngine } from '../motion-matching/MotionMatchingEngine.ts'
 import { MotionRuntime } from '../motion-runtime/MotionRuntime.ts'
 import { PoseAdapter } from '../motion-runtime/PoseBuffer.ts'
 import { DiagnosticOverlayPool } from '../playtest/DiagnosticOverlayPool.ts'
+import { MultiCharacterStudio } from '../playtest/MultiCharacterStudio.ts'
 import { PlaytestRunner, create_default_test_obstacles } from '../playtest/PlaytestRunner.ts'
 import { PortablePlayerPackager } from '../project/PortablePlayerPackager.ts'
 import { ProjectArchive } from '../project/ProjectArchive.ts'
@@ -33,9 +40,12 @@ import {
   type TestScenario,
   create_default_motion_project
 } from '../project/ProjectSchema.ts'
+import { BoneChainEditor } from '../rigging/BoneChainEditor.ts'
+import { type AnatomyAnalysisReport, CharacterAnatomyAnalyzer } from '../rigging/CharacterAnatomyAnalyzer.ts'
 import { RigCapabilityMapper } from '../rigging/RigCapabilityMapper.ts'
 import { RigIdentityRegistry } from '../rigging/RigIdentityRegistry.ts'
 import { TailBuilder } from '../rigging/TailBuilder.ts'
+import { ProceduralWingTailSystem, type TailBehaviorPreset, type WingFlightMode } from '../secondary-motion/ProceduralWingTailSystem.ts'
 import { WorldCollisionBackend } from '../world/WorldCollisionBackend.ts'
 
 export interface AttachedPropEntry {
@@ -55,28 +65,48 @@ export interface WorkbenchHostAdapter {
   build_character_glb_bytes?: (extraClips?: AnimationClip[]) => Promise<Uint8Array | null>
 }
 
-type WorkbenchTab = 'rig' | 'contacts' | 'combat' | 'test' | 'auto'
+type WorkbenchTab = 'rig' | 'editor' | 'contacts' | 'combat' | 'test' | 'auto'
 
 /**
  * Contextual Motion & Combat Workbench UI controller.
- * Shares one MotionRuntime across timeline inspection, grounding/dynamics preview,
- * interactive Test Mode playtest/replay, deterministic baking + FBX/GLB export,
- * real equipped/imported weapon fitting, worker-backed A1-A4 automation,
- * `.m2m.zip` persistence, and portable 3D web player packaging.
+ * Unifies Universal Rig Intelligence, Non-destructive Animation Editor,
+ * Advanced Foot IK & Locomotion, Visual Combat Authoring & Hitbox Debugger,
+ * Procedural Wings & Tails, Animation Repair Assistant, Multi-Character Studio,
+ * Motion Matching, A1-A4 Automation, and Universal Export Validation.
  */
 export class MotionCombatWorkbench {
   private readonly host: WorkbenchHostAdapter
   private project: MotionProject = create_default_motion_project('Mesh2Motion Project')
   private registry = new RigIdentityRegistry()
   private readonly tailBuilder = new TailBuilder()
+  private readonly boneEditor = new BoneChainEditor()
   private readonly equipment = new EquipmentManager()
   private readonly world = new WorldCollisionBackend(create_default_test_obstacles())
   private readonly runtime = new MotionRuntime(this.world)
   private readonly playtest = new PlaytestRunner(this.runtime)
+  private readonly studio = new MultiCharacterStudio()
+  private readonly motionMatching = new MotionMatchingEngine()
+  private readonly hitboxDebugger = new HitboxDebugRecorder()
   private readonly automation = new AutomationEngine()
   private activeRecipe: AutomationRecipe = create_default_automation_recipe()
   private lastProposal: AutomationProposal | null = null
   private lastBakedClip: AnimationClip | null = null
+
+  private lastAnatomyReport: AnatomyAnalysisReport | null = null
+  private selectedEditBoneName: string = ''
+  private animationStacks = new Map<string, NonDestructiveAnimationStack>()
+  private lastQualityReport: AnimationQualityReport | null = null
+  private lastCalibration: MovementCalibrationResult | null = null
+  private selectedGaitPreset: QuadrupedGaitPreset = 'biped-walk'
+  private calibrationTargetSpeedMps: number = 1.6
+  private combatGraph: CombatAuthoringGraph = new CombatAuthoringGraph()
+  private lastCombatAnalysis: CombatAnalysisReport | null = null
+  private wingMode: WingFlightMode = 'flap'
+  private wingSpanMeters: number = 2.2
+  private wingFreqHz: number = 1.6
+  private tailPreset: TailBehaviorPreset = 'idle-sway'
+  private exportPreset: UniversalExportPreset = 'standalone-player'
+  private lastExportInspection: UniversalExportInspectionReport | null = null
 
   private importedWeaponObject: Object3D | null = null
   private importedWeaponName: string = ''
@@ -135,11 +165,12 @@ export class MotionCombatWorkbench {
           <button type="button" class="m2m-wb-btn" id="m2m-wb-close">Close</button>
         </div>
         <div class="m2m-wb-tabs" role="tablist">
-          <button type="button" class="m2m-wb-tab is-active" data-wb-tab="rig">Rig &amp; Tail</button>
-          <button type="button" class="m2m-wb-tab" data-wb-tab="contacts">Contacts</button>
-          <button type="button" class="m2m-wb-tab" data-wb-tab="combat">Traces &amp; Combat</button>
-          <button type="button" class="m2m-wb-tab" data-wb-tab="test">Test Mode</button>
-          <button type="button" class="m2m-wb-tab" data-wb-tab="auto">Auto &amp; Export</button>
+          <button type="button" class="m2m-wb-tab is-active" data-wb-tab="rig">Rig &amp; AI</button>
+          <button type="button" class="m2m-wb-tab" data-wb-tab="editor">Anim Editor</button>
+          <button type="button" class="m2m-wb-tab" data-wb-tab="contacts">Locomotion</button>
+          <button type="button" class="m2m-wb-tab" data-wb-tab="combat">Combat Graph</button>
+          <button type="button" class="m2m-wb-tab" data-wb-tab="test">Studio &amp; Test</button>
+          <button type="button" class="m2m-wb-tab" data-wb-tab="auto">Export &amp; Auto</button>
         </div>
         <div class="m2m-wb-body" id="m2m-wb-body"></div>
       </div>
@@ -184,7 +215,12 @@ export class MotionCombatWorkbench {
     if (!this.testModeActive) {
       return
     }
-    this.playtest.advance_live(deltaSeconds)
+    const summaries = this.playtest.advance_live(deltaSeconds)
+    for (const s of summaries) {
+      if (s.combatEvents.length > 0) {
+        this.hitboxDebugger.record_events(s.tick, s.simulationTime, s.combatEvents)
+      }
+    }
     this.update_3d_diagnostics()
   }
 
@@ -227,8 +263,13 @@ export class MotionCombatWorkbench {
     const profile = RigCapabilityMapper.build_profile(skeleton, this.registry, {
       secondaryChainIds: this.tailBuilder.get_chains().map((c) => c.chainId),
       attachmentAnchorIds: this.project.attachments.map((a) => a.anchorId),
-      hurtboxIds: this.project.combatProfiles[0]?.hurtboxes.map((h) => h.hurtboxId) ?? []
+      hurtboxIds: this.project.combatProfiles[0]?.hurtboxes.map((h) => h.hurtboxId) ?? [],
+      skinnedMeshes: meshes
     })
+
+    if (this.selectedEditBoneName === '' && skeleton.bones.length > 0) {
+      this.selectedEditBoneName = skeleton.bones[0].name
+    }
 
     if (this.project.rigProfiles.length === 0) {
       this.project.rigProfiles = [profile]
@@ -237,7 +278,14 @@ export class MotionCombatWorkbench {
     }
 
     if (this.project.combatProfiles.length === 0) {
-      this.project.combatProfiles.push(this.create_default_combat_profile(skeleton, profile))
+      const defCombat = this.create_default_combat_profile(skeleton, profile)
+      this.project.combatProfiles.push(defCombat)
+      this.combatGraph = CombatAuthoringGraph.from_combat_profile(defCombat)
+    }
+
+    const activeClipId = this.host.get_current_clip_id()
+    if (activeClipId !== null && !this.animationStacks.has(activeClipId)) {
+      this.animationStacks.set(activeClipId, new NonDestructiveAnimationStack(activeClipId))
     }
 
     if (this.project.secondaryMotionProfiles.length === 0) {
@@ -375,21 +423,37 @@ export class MotionCombatWorkbench {
       const boneOptions = skeletonBones.map((b) =>
         `<option value="${this.escape_html(b.name)}" ${b.name === this.tailFormState.parentBoneName ? 'selected' : ''}>${this.escape_html(b.name)}</option>`
       ).join('')
+      const editBoneOptions = skeletonBones.map((b) =>
+        `<option value="${this.escape_html(b.name)}" ${b.name === this.selectedEditBoneName ? 'selected' : ''}>${this.escape_html(b.name)}</option>`
+      ).join('')
       const chains = this.tailBuilder.get_chains()
+      const anat = this.lastAnatomyReport
 
       this.bodyEl.innerHTML = `
         ${timelineHtml}
         <div class="m2m-wb-card">
-          <strong>Rig Capability Profile</strong>
-          <div>Supported: <code>${caps}</code></div>
-          <div>Support Limbs: <strong>${profile?.supportLimbs.length ?? 0}</strong> | Chains: <strong>${chains.length}</strong></div>
-          <div>Missing: <small>${missing}</small></div>
+          <strong>Universal Rig Intelligence (#1)</strong>
+          <div>Supported: <code>${caps}</code> | Limbs: <strong>${profile?.supportLimbs.length ?? 0}</strong> | Chains: <strong>${chains.length}</strong></div>
+          <div>${anat !== null ? `Archetype: <span class="m2m-wb-badge ok">${anat.archetype}</span> Conf: <strong>${Math.round(anat.overallConfidence * 100)}%</strong> Ambiguous: <strong>${anat.ambiguousJoints.length}</strong>` : `Missing: <small>${missing}</small>`}</div>
           <div class="m2m-wb-row">
+            <button type="button" class="m2m-wb-btn primary" id="wb-analyze-anatomy">Analyze Anatomy</button>
+            <button type="button" class="m2m-wb-btn" id="wb-apply-anatomy" ${anat !== null ? '' : 'disabled'}>Apply Proposal</button>
             <button type="button" class="m2m-wb-btn" id="wb-refresh-rig">Refresh Profile</button>
           </div>
         </div>
         <div class="m2m-wb-card">
-          <strong>Tail Rig Builder</strong>
+          <strong>Visual Bone-Chain Editor (#1)</strong>
+          <div class="m2m-wb-row">
+            <label>Bone <select id="wb-edit-bone" class="m2m-wb-btn">${editBoneOptions}</select></label>
+            <button type="button" class="m2m-wb-btn" id="wb-bone-split">Split</button>
+            <button type="button" class="m2m-wb-btn" id="wb-bone-merge">Merge</button>
+            <button type="button" class="m2m-wb-btn" id="wb-bone-extend">Extend</button>
+            <button type="button" class="m2m-wb-btn" id="wb-bone-mirror">Mirror</button>
+            <button type="button" class="m2m-wb-btn" id="wb-bone-undo" ${this.boneEditor.can_undo() ? '' : 'disabled'}>Undo</button>
+          </div>
+        </div>
+        <div class="m2m-wb-card">
+          <strong>Procedural Wings &amp; Tail Rigging (#5)</strong>
           <div class="m2m-wb-row">
             <label>Parent Bone <select id="wb-tail-parent" class="m2m-wb-btn">${boneOptions}</select></label>
             <label>Segments <input id="wb-tail-segs" type="number" min="2" max="12" value="${this.tailFormState.segmentCount}" style="width:48px" /></label>
@@ -413,10 +477,81 @@ export class MotionCombatWorkbench {
             <button type="button" class="m2m-wb-btn" id="wb-delete-tail" ${chains.length > 0 ? '' : 'disabled'}>Delete</button>
             <button type="button" class="m2m-wb-btn" id="wb-undo-tail" ${this.tailBuilder.can_undo() ? '' : 'disabled'}>Undo</button>
           </div>
+          <div class="m2m-wb-row">
+            <label>Wing Mode
+              <select id="wb-wing-mode" class="m2m-wb-btn">
+                <option value="flap" ${this.wingMode === 'flap' ? 'selected' : ''}>Flap</option>
+                <option value="glide" ${this.wingMode === 'glide' ? 'selected' : ''}>Glide</option>
+                <option value="hover" ${this.wingMode === 'hover' ? 'selected' : ''}>Hover</option>
+                <option value="fold" ${this.wingMode === 'fold' ? 'selected' : ''}>Fold</option>
+              </select>
+            </label>
+            <label>Tail Preset
+              <select id="wb-tail-preset" class="m2m-wb-btn">
+                <option value="idle-sway" ${this.tailPreset === 'idle-sway' ? 'selected' : ''}>Sway</option>
+                <option value="curl" ${this.tailPreset === 'curl' ? 'selected' : ''}>Curl</option>
+                <option value="coil" ${this.tailPreset === 'coil' ? 'selected' : ''}>Coil</option>
+                <option value="strike" ${this.tailPreset === 'strike' ? 'selected' : ''}>Strike</option>
+                <option value="counterbalance" ${this.tailPreset === 'counterbalance' ? 'selected' : ''}>Counterbalance</option>
+              </select>
+            </label>
+            <button type="button" class="m2m-wb-btn" id="wb-gen-flight">Gen Flight Cycle</button>
+          </div>
         </div>
         <div class="m2m-wb-log">${this.escape_html(this.lastLog)}</div>
       `
       this.bind_rig_actions()
+      return
+    }
+
+    if (this.activeTab === 'editor') {
+      const clipId = this.host.get_current_clip_id() ?? 'active_clip'
+      let stack = this.animationStacks.get(clipId)
+      if (stack === undefined) {
+        stack = new NonDestructiveAnimationStack(clipId)
+        this.animationStacks.set(clipId, stack)
+      }
+      const layers = stack.get_layers()
+      const layerRows = layers.map((l) => `
+        <div class="m2m-wb-list-item">
+          <label><input type="checkbox" data-layer-toggle="${l.layerId}" ${l.enabled ? 'checked' : ''} /> ${this.escape_html(l.label)} <small>(${l.kind}, mask=${l.boneMask.mode})</small></label>
+          <span>${Math.round(l.weight * 100)}%</span>
+        </div>
+      `).join('')
+      const qr = this.lastQualityReport
+      const issueRows = (qr?.issues ?? []).slice(0, 6).map((iss) => `
+        <div class="m2m-wb-list-item">
+          <span>${this.escape_html(iss.category)}: ${this.escape_html(iss.description)}</span>
+          <span class="m2m-wb-badge ${iss.severity === 'critical' ? 'err' : 'warn'}">${iss.autoFixSafe ? 'auto-fix' : 'review'}</span>
+        </div>
+      `).join('')
+
+      this.bodyEl.innerHTML = `
+        ${timelineHtml}
+        <div class="m2m-wb-card">
+          <strong>Non-Destructive Animation Stack (#2)</strong>
+          <div class="m2m-wb-list">${layerRows}</div>
+          <div class="m2m-wb-row">
+            <button type="button" class="m2m-wb-btn" id="wb-add-upper-layer">+ Upper-Body Layer</button>
+            <button type="button" class="m2m-wb-btn" id="wb-add-add-layer">+ Additive Layer</button>
+            <button type="button" class="m2m-wb-btn" id="wb-stack-undo" ${stack.can_undo() ? '' : 'disabled'}>Undo</button>
+            <button type="button" class="m2m-wb-btn primary" id="wb-bake-stack">Bake Stack</button>
+          </div>
+        </div>
+        <div class="m2m-wb-card">
+          <strong>Animation Repair Assistant (#6) &amp; Motion Matching (#9)</strong>
+          <div>${qr !== null ? `Quality Score: <strong>${qr.overallScore}/100</strong> (${qr.issues.length} issue(s))` : 'Analyze active clip for sliding, penetration, discontinuities, or loop seams.'}</div>
+          ${issueRows ? `<div class="m2m-wb-list">${issueRows}</div>` : ''}
+          <div class="m2m-wb-row">
+            <button type="button" class="m2m-wb-btn primary" id="wb-repair-analyze">Analyze Quality</button>
+            <button type="button" class="m2m-wb-btn" id="wb-repair-apply" ${qr !== null ? '' : 'disabled'}>Apply Safe Fixes</button>
+            <button type="button" class="m2m-wb-btn" id="wb-mm-build">Build Motion DB</button>
+            <button type="button" class="m2m-wb-btn" id="wb-mm-query" ${this.motionMatching.get_database().frames.length > 0 ? '' : 'disabled'}>Query Turn Match</button>
+          </div>
+        </div>
+        <div class="m2m-wb-log">${this.escape_html(this.lastLog)}</div>
+      `
+      this.bind_editor_actions()
       return
     }
 
@@ -425,10 +560,14 @@ export class MotionCombatWorkbench {
       const tracks = this.project.contactTracks.filter((t) => t.clipId === clipId)
       const hasBake = this.lastBakedClip !== null
       const workerBusy = this.activeWorkerAbort !== null
+      const gaitOptions = (Object.keys(GAIT_PRESETS) as QuadrupedGaitPreset[]).map((g) =>
+        `<option value="${g}" ${g === this.selectedGaitPreset ? 'selected' : ''}>${g}</option>`
+      ).join('')
+
       this.bodyEl.innerHTML = `
         ${timelineHtml}
         <div class="m2m-wb-card">
-          <strong>Contacts, Grounding &amp; Bake</strong>
+          <strong>Contacts, Grounding &amp; Bake (#3)</strong>
           <div>Active Clip: <code>${this.escape_html(clipId)}</code> | Tracks: <strong>${tracks.length}</strong></div>
           <div class="m2m-wb-row">
             <label><input type="checkbox" id="wb-toggle-grounding" ${this.runtime.enableGrounding ? 'checked' : ''} /> Grounding + Leg IK</label>
@@ -444,6 +583,18 @@ export class MotionCombatWorkbench {
             <button type="button" class="m2m-wb-btn" id="wb-download-baked-glb" ${hasBake ? '' : 'disabled'}>Download Baked GLB</button>
             <button type="button" class="m2m-wb-btn" id="wb-download-baked-fbx" ${hasBake ? '' : 'disabled'}>Download Baked FBX</button>
           </div>
+        </div>
+        <div class="m2m-wb-card">
+          <strong>Locomotion Calibration &amp; Gait Sequence (#3)</strong>
+          <div class="m2m-wb-row">
+            <label>Gait <select id="wb-gait-preset" class="m2m-wb-btn">${gaitOptions}</select></label>
+            <label>Target Speed (m/s) <input id="wb-cal-speed" type="number" min="0.2" max="12" step="0.1" value="${this.calibrationTargetSpeedMps}" style="width:54px" /></label>
+          </div>
+          <div class="m2m-wb-row">
+            <button type="button" class="m2m-wb-btn primary" id="wb-calibrate-loco">Auto-Calibrate Movement</button>
+            <button type="button" class="m2m-wb-btn" id="wb-apply-gait">Apply Gait Sequence</button>
+          </div>
+          ${this.lastCalibration !== null ? `<div><small>${this.escape_html(this.lastCalibration.summary)}</small></div>` : ''}
         </div>
         <div class="m2m-wb-log">${this.escape_html(this.lastLog)}</div>
       `
@@ -463,9 +614,24 @@ export class MotionCombatWorkbench {
         : attachedProps.length > 0
           ? `Equipped: ${attachedProps.map((p) => p.name).join(', ')}`
           : 'None equipped (equip a prop or import a weapon GLB)'
+      const graphSvg = this.render_combat_graph_svg()
+      const debugEntries = this.hitboxDebugger.get_entries().slice(-4).map((d) =>
+        `<div class="m2m-wb-list-item"><span>#${d.tick} ${this.escape_html(d.actionId)}: ${this.escape_html(d.reason)}</span><span class="m2m-wb-badge ${d.outcome === 'hit' ? 'ok' : 'warn'}">${d.outcome}</span></div>`
+      ).join('')
 
       this.bodyEl.innerHTML = `
         ${timelineHtml}
+        <div class="m2m-wb-card">
+          <strong>Visual Combat Graph &amp; Analyzer (#4)</strong>
+          ${graphSvg}
+          <div class="m2m-wb-row">
+            <button type="button" class="m2m-wb-btn" id="wb-cg-add-combo">+ Add Combo Node</button>
+            <button type="button" class="m2m-wb-btn primary" id="wb-cg-analyze">Analyze Coverage &amp; Range</button>
+            <button type="button" class="m2m-wb-btn" id="wb-cg-compile">Sync Graph</button>
+          </div>
+          ${this.lastCombatAnalysis !== null ? `<div><small>Reach: ${this.lastCombatAnalysis.minReachMeters}–${this.lastCombatAnalysis.maxReachMeters}m | Avg Startup: ${this.lastCombatAnalysis.averageStartupFrames}f | Combos: ${this.lastCombatAnalysis.comboReachableCount}</small></div>` : ''}
+          ${debugEntries ? `<div class="m2m-wb-list">${debugEntries}</div>` : ''}
+        </div>
         <div class="m2m-wb-card">
           <strong>Attachments, Traces &amp; Combat</strong>
           <div>Anchors: <strong>${this.project.attachments.length}</strong> | Traces: <strong>${combat?.traces.length ?? 0}</strong> | Hurtboxes: <strong>${combat?.hurtboxes.length ?? 0}</strong></div>
@@ -521,11 +687,12 @@ export class MotionCombatWorkbench {
       const actorLines = diag.actorSummaries.map(
         (a) => `${a.actorId}: HP=${a.health} Stamina=${Math.round(a.stamina)} Action=${a.currentActionId ?? 'idle'} ${a.blocking ? '[BLOCK]' : ''}`
       ).join('\n')
+      const studioChars = this.studio.list_characters()
       this.bodyEl.innerHTML = `
         ${timelineHtml}
         <div class="m2m-wb-card">
           <strong>Standalone Test Mode (60 Hz)</strong>
-          <div>Authored Contact Tracks: <strong>${this.project.contactTracks.length}</strong></div>
+          <div>Authored Contact Tracks: <strong>${this.project.contactTracks.length}</strong> | Studio Actors: <strong>${studioChars.length}</strong></div>
           <div class="m2m-wb-row">
             <button type="button" class="m2m-wb-btn primary" id="wb-start-test">${this.testModeActive ? 'Restart Test' : 'Launch Test Arena'}</button>
             <button type="button" class="m2m-wb-btn" id="wb-step-test">Step 1 Tick</button>
@@ -547,6 +714,13 @@ export class MotionCombatWorkbench {
             <label><input type="checkbox" id="wb-show-3d-diag" ${this.showDiagnostics3D ? 'checked' : ''} /> 3D Overlays</label>
           </div>
         </div>
+        <div class="m2m-wb-card">
+          <strong>Multi-Character Scene Studio (#8)</strong>
+          <div class="m2m-wb-row">
+            <button type="button" class="m2m-wb-btn" id="wb-studio-paired">Trigger Paired Grab</button>
+            <button type="button" class="m2m-wb-btn" id="wb-studio-proportions">Evaluate Proportions</button>
+          </div>
+        </div>
         <div class="m2m-wb-log">${this.escape_html(actorLines ? `${this.lastLog}\n${actorLines}` : this.lastLog)}</div>
       `
       this.bind_test_actions()
@@ -554,7 +728,31 @@ export class MotionCombatWorkbench {
     }
 
     const workerBusy = this.activeWorkerAbort !== null
+    const exp = this.lastExportInspection
+    const expChecklist = (exp?.checklist ?? []).map((c) => `
+      <div class="m2m-wb-list-item">
+        <span>${this.escape_html(c.label)}</span>
+        <span class="m2m-wb-badge ${c.passed ? 'ok' : c.severity === 'error' ? 'err' : 'warn'}">${c.passed ? 'PASS' : c.severity.toUpperCase()}</span>
+      </div>
+    `).join('')
+
     this.bodyEl.innerHTML = `
+      <div class="m2m-wb-card">
+        <strong>Universal Export &amp; Validation Center (#10)</strong>
+        <div class="m2m-wb-row">
+          <label>Preset
+            <select id="wb-export-preset" class="m2m-wb-btn">
+              <option value="glb-standard" ${this.exportPreset === 'glb-standard' ? 'selected' : ''}>Standard GLB (Baked)</option>
+              <option value="fbx-standard" ${this.exportPreset === 'fbx-standard' ? 'selected' : ''}>Standard FBX (Baked)</option>
+              <option value="m2m-project" ${this.exportPreset === 'm2m-project' ? 'selected' : ''}>Mesh2Motion Project (.m2m.zip)</option>
+              <option value="standalone-player" ${this.exportPreset === 'standalone-player' ? 'selected' : ''}>Standalone Playable Package</option>
+            </select>
+          </label>
+          <button type="button" class="m2m-wb-btn primary" id="wb-inspect-export">Inspect Export</button>
+        </div>
+        ${exp !== null ? `<div><strong>${exp.readyToExport ? 'READY' : 'BLOCKED'}</strong> (score=${exp.readinessScore}/100) | Runtime Behavior: <code>${exp.boundary.runtimeBehaviorData.included ? 'included' : 'baked-only'}</code></div>` : ''}
+        ${expChecklist ? `<div class="m2m-wb-list">${expChecklist}</div>` : ''}
+      </div>
       <div class="m2m-wb-card">
         <strong>Automation Recipe (A1) &amp; Validation (A4)</strong>
         <div class="m2m-wb-row">
@@ -650,7 +848,139 @@ export class MotionCombatWorkbench {
     ]
   }
 
+  private render_combat_graph_svg (): string {
+    const doc = this.combatGraph.get_document()
+    const nodeMap = new Map(doc.nodes.map((n) => [n.nodeId, n]))
+    const scaleX = 0.65
+    const scaleY = 0.55
+
+    const edgesSvg = doc.edges.map((e) => {
+      const a = nodeMap.get(e.fromNodeId)
+      const b = nodeMap.get(e.toNodeId)
+      if (a === undefined || b === undefined) return ''
+      const x1 = a.x * scaleX + 44
+      const y1 = a.y * scaleY + 14
+      const x2 = b.x * scaleX
+      const y2 = b.y * scaleY + 14
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#60a5fa" stroke-width="1.6" />`
+    }).join('')
+
+    const nodesSvg = doc.nodes.map((n) => {
+      const nx = Math.round(n.x * scaleX)
+      const ny = Math.round(n.y * scaleY)
+      const fill = n.kind === 'idle' ? '#334155' : n.kind === 'finisher' ? '#b91c1c' : '#1d4ed8'
+      return `<g><rect x="${nx}" y="${ny}" width="86" height="28" rx="6" fill="${fill}" stroke="#93c5fd" stroke-width="1" /><text x="${nx + 43}" y="${ny + 18}" fill="#f8fafc" font-size="9" text-anchor="middle">${this.escape_html(n.label.slice(0, 12))}</text></g>`
+    }).join('')
+
+    return `<svg class="m2m-wb-graph-svg" viewBox="0 0 390 120" aria-label="Combat State Graph">${edgesSvg}${nodesSvg}</svg>`
+  }
+
   private bind_rig_actions (): void {
+    this.bodyEl?.querySelector('#wb-analyze-anatomy')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      if (meshes.length === 0) {
+        this.log('Load a rigged mesh first to analyze anatomy.')
+        return
+      }
+      const skel = meshes[0].skeleton
+      this.lastAnatomyReport = CharacterAnatomyAnalyzer.analyze(skel, this.registry, meshes)
+      this.project.anatomyReports = [this.lastAnatomyReport]
+      this.log(`Anatomy: ${this.lastAnatomyReport.archetype} (${Math.round(this.lastAnatomyReport.overallConfidence * 100)}% conf, ${this.lastAnatomyReport.proposedProfile.supportLimbs.length} limbs, ${this.lastAnatomyReport.proposedWings.length} wings, ${this.lastAnatomyReport.ambiguousJoints.length} ambiguous).`)
+    })
+
+    this.bodyEl?.querySelector('#wb-apply-anatomy')?.addEventListener('click', () => {
+      if (this.lastAnatomyReport === null) return
+      this.project.rigProfiles[0] = this.lastAnatomyReport.proposedProfile
+      if (this.lastAnatomyReport.proposedSecondaryChains.length > 0 && this.tailBuilder.get_chains().length === 0) {
+        this.tailBuilder.set_chains(this.lastAnatomyReport.proposedSecondaryChains)
+        if (this.project.secondaryMotionProfiles[0] !== undefined) {
+          this.project.secondaryMotionProfiles[0].chains = this.tailBuilder.get_chains()
+        }
+      }
+      this.log(`Applied proposed ${this.lastAnatomyReport.archetype} profile (${this.lastAnatomyReport.proposedProfile.supportLimbs.length} support limbs).`)
+    })
+
+    this.bodyEl?.querySelector<HTMLSelectElement>('#wb-edit-bone')?.addEventListener('change', (e) => {
+      this.selectedEditBoneName = (e.target as HTMLSelectElement).value
+    })
+
+    const runBoneEdit = (op: 'split' | 'merge' | 'extend' | 'mirror'): void => {
+      const meshes = this.host.get_active_skinned_meshes()
+      if (meshes.length === 0) return
+      const skel = meshes[0].skeleton
+      const boneName = this.bodyEl?.querySelector<HTMLSelectElement>('#wb-edit-bone')?.value ?? this.selectedEditBoneName
+      const bone = skel.bones.find((b) => b.name === boneName) ?? skel.bones[0]
+      if (bone === undefined) return
+      try {
+        if (op === 'split') {
+          const mid = this.boneEditor.split_bone(skel, meshes, this.registry, bone, 0.5)
+          this.sync_from_host()
+          this.log(`Split "${bone.name}" -> created "${mid.name}".`)
+        } else if (op === 'merge') {
+          const parent = this.boneEditor.merge_bones(skel, meshes, this.registry, bone)
+          this.selectedEditBoneName = parent.name
+          this.sync_from_host()
+          this.log(`Merged "${bone.name}" into "${parent.name}".`)
+        } else if (op === 'extend') {
+          const ext = this.boneEditor.extend_chain(skel, meshes, this.registry, bone, [0, 0.2, 0])
+          this.sync_from_host()
+          this.log(`Extended "${bone.name}" with "${ext.name}".`)
+        } else {
+          const mirrored = this.boneEditor.mirror_chain(skel, meshes, this.registry, bone, 'x')
+          this.sync_from_host()
+          this.log(`Mirrored chain from "${bone.name}" (${mirrored.length} bone(s)).`)
+        }
+      } catch (err) {
+        this.log(`Bone edit failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+
+    this.bodyEl?.querySelector('#wb-bone-split')?.addEventListener('click', () => runBoneEdit('split'))
+    this.bodyEl?.querySelector('#wb-bone-merge')?.addEventListener('click', () => runBoneEdit('merge'))
+    this.bodyEl?.querySelector('#wb-bone-extend')?.addEventListener('click', () => runBoneEdit('extend'))
+    this.bodyEl?.querySelector('#wb-bone-mirror')?.addEventListener('click', () => runBoneEdit('mirror'))
+    this.bodyEl?.querySelector('#wb-bone-undo')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      if (meshes.length === 0) return
+      if (this.boneEditor.undo(meshes[0].skeleton, meshes, this.registry)) {
+        this.sync_from_host()
+        this.log('Undid bone-chain topology edit.')
+      }
+    })
+
+    this.bodyEl?.querySelector<HTMLSelectElement>('#wb-wing-mode')?.addEventListener('change', (e) => {
+      this.wingMode = (e.target as HTMLSelectElement).value as WingFlightMode
+    })
+    this.bodyEl?.querySelector<HTMLSelectElement>('#wb-tail-preset')?.addEventListener('change', (e) => {
+      this.tailPreset = (e.target as HTMLSelectElement).value as TailBehaviorPreset
+    })
+    this.bodyEl?.querySelector('#wb-gen-flight')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      if (meshes.length === 0) {
+        this.log('Load a rigged mesh first.')
+        return
+      }
+      const skel = meshes[0].skeleton
+      const anat = this.lastAnatomyReport ?? CharacterAnatomyAnalyzer.analyze(skel, this.registry, meshes)
+      const wingConfigs = anat.proposedWings.length > 0
+        ? anat.proposedWings.map((w) => ({
+            ...ProceduralWingTailSystem.create_default_wing_config(w.side, w.mainChainBoneIds, w.digitChainsBoneIds, Math.max(1.2, w.spanMeters)),
+            flightMode: this.wingMode,
+            flapFrequencyHz: this.wingFreqHz
+          }))
+        : [ProceduralWingTailSystem.create_default_wing_config('left', [this.registry.get_bone_id(skel.bones[0]) ?? skel.bones[0].name], [], this.wingSpanMeters)]
+      const flightClip = ProceduralWingTailSystem.generate_flight_cycle({
+        clipName: `flight_${this.wingMode}`,
+        wings: wingConfigs,
+        skeleton: skel,
+        registry: this.registry,
+        pelvisBoneId: this.project.rigProfiles[0]?.pelvisBoneId
+      })
+      this.lastBakedClip = flightClip
+      this.project.wingProfiles = wingConfigs
+      this.log(`Generated "${flightClip.name}" (${flightClip.duration.toFixed(2)}s, ${wingConfigs.length} wing(s), mode=${this.wingMode}).`)
+    })
+
     this.bodyEl?.querySelector('#wb-refresh-rig')?.addEventListener('click', () => {
       this.sync_from_host()
       this.log(`Profile refreshed: ${this.project.rigProfiles[0]?.supportLimbs.length ?? 0} limb(s).`)
@@ -725,6 +1055,141 @@ export class MotionCombatWorkbench {
         this.sync_from_host()
         this.log('Undid tail topology change and restored original skin weights.')
       }
+    })
+  }
+
+  private bind_editor_actions (): void {
+    const clipId = this.host.get_current_clip_id() ?? 'active_clip'
+    let stack = this.animationStacks.get(clipId)
+    if (stack === undefined) {
+      stack = new NonDestructiveAnimationStack(clipId)
+      this.animationStacks.set(clipId, stack)
+    }
+
+    this.bodyEl?.querySelectorAll<HTMLInputElement>('[data-layer-toggle]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const layerId = cb.dataset.layerToggle
+        if (layerId !== undefined) {
+          stack!.set_layer_enabled(layerId, cb.checked)
+          this.log(`Layer "${layerId}" ${cb.checked ? 'enabled' : 'muted'}.`)
+        }
+      })
+    })
+
+    this.bodyEl?.querySelector('#wb-add-upper-layer')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      const maskIds = meshes.length > 0
+        ? NonDestructiveAnimationStack.build_region_mask_ids(meshes[0].skeleton, this.registry, 'upper-body')
+        : []
+      const clips = Array.from(this.host.get_active_clips().keys())
+      stack!.add_layer({
+        label: 'Upper-Body Override',
+        kind: 'override',
+        sourceClipId: clips[1] ?? clips[0] ?? null,
+        boneMask: { mode: maskIds.length > 0 ? 'include' : 'all', boneIds: maskIds }
+      })
+      this.log(`Added upper-body override layer (${maskIds.length} masked bone(s)).`)
+    })
+
+    this.bodyEl?.querySelector('#wb-add-add-layer')?.addEventListener('click', () => {
+      stack!.add_layer({
+        label: 'Additive Polish',
+        kind: 'additive',
+        blendMode: 'additive',
+        weight: 0.5
+      })
+      this.log('Added non-destructive additive layer.')
+    })
+
+    this.bodyEl?.querySelector('#wb-stack-undo')?.addEventListener('click', () => {
+      if (stack!.undo()) {
+        this.log('Undid non-destructive animation stack edit.')
+      }
+    })
+
+    this.bodyEl?.querySelector('#wb-bake-stack')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      if (meshes.length === 0) return
+      const skel = meshes[0].skeleton
+      const baked = stack!.bake_to_clip({
+        outputName: `${clipId}_stack_baked`,
+        fps: 30,
+        clips: this.host.get_active_clips(),
+        restPose: PoseAdapter.capture_rest_pose(skel, this.registry),
+        skeleton: skel,
+        registry: this.registry
+      })
+      this.lastBakedClip = baked
+      this.project.animationStacks = [stack!.export_data()]
+      this.log(`Baked non-destructive stack -> "${baked.name}" (${baked.tracks.length} tracks); source clips preserved.`)
+    })
+
+    this.bodyEl?.querySelector('#wb-repair-analyze')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      const clip = this.host.get_active_clips().get(clipId)
+      const profile = this.project.rigProfiles[0]
+      if (meshes.length === 0 || clip === undefined || profile === undefined) {
+        this.log('Need active mesh, clip, and rig profile for quality analysis.')
+        return
+      }
+      const skel = meshes[0].skeleton
+      this.lastQualityReport = AnimationRepairAssistant.analyze_animation({
+        clip,
+        clipId,
+        skeleton: skel,
+        registry: this.registry,
+        restPose: PoseAdapter.capture_rest_pose(skel, this.registry),
+        profile
+      })
+      this.log(`Quality Score=${this.lastQualityReport.overallScore}/100 (${this.lastQualityReport.issues.length} issue(s); slip=${this.lastQualityReport.metrics.footSlipMeters}m, loopErr=${this.lastQualityReport.metrics.loopSeamError}).`)
+    })
+
+    this.bodyEl?.querySelector('#wb-repair-apply')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      const clip = this.host.get_active_clips().get(clipId)
+      const profile = this.project.rigProfiles[0]
+      if (meshes.length === 0 || clip === undefined || profile === undefined || this.lastQualityReport === null) return
+      const skel = meshes[0].skeleton
+      const repaired = AnimationRepairAssistant.apply_fixes({
+        clip,
+        clipId,
+        report: this.lastQualityReport,
+        skeleton: skel,
+        registry: this.registry,
+        restPose: PoseAdapter.capture_rest_pose(skel, this.registry),
+        profile
+      })
+      this.lastBakedClip = repaired.repairedClip
+      this.lastQualityReport = repaired.afterReport
+      this.log(`Applied ${repaired.appliedIssueIds.length} safe fix(es); skipped ${repaired.skippedUnsafeIds.length} stylized/review item(s). Score: ${repaired.beforeReport.overallScore} -> ${repaired.afterReport.overallScore}.`)
+    })
+
+    this.bodyEl?.querySelector('#wb-mm-build')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      const profile = this.project.rigProfiles[0]
+      if (meshes.length === 0 || profile === undefined) return
+      const skel = meshes[0].skeleton
+      const db = this.motionMatching.build_database({
+        clips: this.host.get_active_clips(),
+        skeleton: skel,
+        registry: this.registry,
+        restPose: PoseAdapter.capture_rest_pose(skel, this.registry),
+        profile,
+        sampleRateHz: 15
+      })
+      this.log(`Motion Matching DB built: ${db.frames.length} frames across ${db.clipIds.length} clip(s).`)
+    })
+
+    this.bodyEl?.querySelector('#wb-mm-query')?.addEventListener('click', () => {
+      const sel = this.motionMatching.query_best_match({
+        desiredVelocity: [1.5, 0, 1.5],
+        desiredTrajectory: [
+          { dtSeconds: 0.2, localPosXZ: [0.3, 0.3], localYawRad: 0.35 },
+          { dtSeconds: 0.4, localPosXZ: [0.7, 0.5], localYawRad: 0.7 },
+          { dtSeconds: 0.6, localPosXZ: [1.2, 0.6], localYawRad: 0.9 }
+        ]
+      })
+      this.log(`Best Match: "${sel.selected.frame.clipId}" @ ${sel.selected.frame.timeSeconds.toFixed(2)}s (cost=${sel.selected.totalCost}, traj=${sel.selected.trajectoryCost}).`)
     })
   }
 
@@ -841,6 +1306,83 @@ export class MotionCombatWorkbench {
         .then(() => { this.log(`Exported baked FBX "${this.lastBakedClip!.name}.fbx".`) })
         .catch((err) => { this.log(`FBX export error: ${err instanceof Error ? err.message : String(err)}`) })
     })
+
+    this.bodyEl?.querySelector<HTMLSelectElement>('#wb-gait-preset')?.addEventListener('change', (e) => {
+      this.selectedGaitPreset = (e.target as HTMLSelectElement).value as QuadrupedGaitPreset
+    })
+
+    this.bodyEl?.querySelector('#wb-calibrate-loco')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      const clipId = this.host.get_current_clip_id()
+      const clip = clipId !== null ? this.host.get_active_clips().get(clipId) : undefined
+      const profile = this.project.rigProfiles[0]
+      if (meshes.length === 0 || clip === undefined || profile === undefined) {
+        this.log('Need an active mesh, clip, and mapped rig profile to calibrate movement.')
+        return
+      }
+      const speedVal = Number(this.bodyEl?.querySelector<HTMLInputElement>('#wb-cal-speed')?.value ?? this.calibrationTargetSpeedMps) || 1.6
+      this.calibrationTargetSpeedMps = speedVal
+      const skel = meshes[0].skeleton
+      const cal = LocomotionSystem.calibrate_movement({
+        clip,
+        clipId: clipId!,
+        skeleton: skel,
+        registry: this.registry,
+        restPose: PoseAdapter.capture_rest_pose(skel, this.registry),
+        profile,
+        targetTravelSpeedMps: speedVal
+      })
+      this.lastCalibration = cal
+      for (const tr of cal.calibratedTracks) {
+        const idx = this.project.contactTracks.findIndex((t) => t.clipId === tr.clipId && t.limbId === tr.limbId)
+        if (idx >= 0) this.project.contactTracks[idx] = tr
+        else this.project.contactTracks.push(tr)
+      }
+      this.log(cal.summary)
+    })
+
+    this.bodyEl?.querySelector('#wb-apply-gait')?.addEventListener('click', () => {
+      const profile = this.project.rigProfiles[0]
+      const clipId = this.host.get_current_clip_id() ?? 'active_clip'
+      const dur = this.host.get_active_clips().get(clipId)?.duration ?? 1.0
+      if (profile === undefined) return
+      const intervals = LocomotionSystem.generate_gait_contact_intervals(profile, this.selectedGaitPreset, dur)
+      for (const [limbId, ivs] of Object.entries(intervals)) {
+        const track: ContactTrack = {
+          trackId: `ct_${clipId}_${limbId}`,
+          clipId,
+          limbId,
+          timeDomain: 'source-seconds',
+          interpretation: 'in-place',
+          intervals: ivs.map((iv, idx) => ({
+            intervalId: `iv_gait_${limbId}_${idx}`,
+            startTime: iv.startTime,
+            endTime: iv.endTime,
+            confidence: 0.95,
+            source: 'auto',
+            locked: false
+          })),
+          manualOverrides: [],
+          detectionSettings: {
+            entryHeightMeters: 0.08,
+            releaseHeightMeters: 0.14,
+            entrySpeedMps: 0.6,
+            releaseSpeedMps: 0.8,
+            minDurationSeconds: 0.08,
+            mergeGapSeconds: 0.06,
+            groundReferenceY: 0,
+            expectedTravelSpeedMps: GAIT_PRESETS[this.selectedGaitPreset].referenceSpeedMps,
+            expectedTravelDirection: [0, 0, 1]
+          },
+          sourceHash: 'gait_preset',
+          stale: false
+        }
+        const idx = this.project.contactTracks.findIndex((t) => t.clipId === clipId && t.limbId === limbId)
+        if (idx >= 0) this.project.contactTracks[idx] = track
+        else this.project.contactTracks.push(track)
+      }
+      this.log(`Applied "${this.selectedGaitPreset}" gait phase sequence across ${profile.supportLimbs.length} limb(s).`)
+    })
   }
 
   private resolve_active_weapon_object (): { object: Object3D, name: string, parentBone: Bone | null } | null {
@@ -858,6 +1400,45 @@ export class MotionCombatWorkbench {
   }
 
   private bind_combat_actions (): void {
+    this.bodyEl?.querySelector('#wb-cg-add-combo')?.addEventListener('click', () => {
+      const clips = Array.from(this.host.get_active_clips().keys())
+      const clipId = this.host.get_current_clip_id() ?? clips[0] ?? 'clip_attack'
+      const nodes = this.combatGraph.get_document().nodes
+      const prevNode = nodes[nodes.length - 1]
+      const added = this.combatGraph.add_action_node({
+        label: `Combo ${nodes.length}`,
+        kind: nodes.length >= 3 ? 'finisher' : 'combo',
+        clipId,
+        damage: 25 + nodes.length * 8
+      })
+      if (prevNode !== undefined) {
+        this.combatGraph.connect_nodes(prevNode.nodeId, added.nodeId)
+      }
+      if (this.project.combatProfiles[0] !== undefined) {
+        this.project.combatProfiles[0] = this.combatGraph.compile_to_combat_profile(this.project.combatProfiles[0])
+        this.project.combatGraphs = [this.combatGraph.get_document()]
+      }
+      this.log(`Added combat node "${added.label}" and compiled combo transitions.`)
+    })
+
+    this.bodyEl?.querySelector('#wb-cg-compile')?.addEventListener('click', () => {
+      if (this.project.combatProfiles[0] === undefined) return
+      this.project.combatProfiles[0] = this.combatGraph.compile_to_combat_profile(this.project.combatProfiles[0])
+      this.project.combatGraphs = [this.combatGraph.get_document()]
+      this.log(`Compiled ${this.project.combatProfiles[0].actions.length} action(s) from visual combat graph.`)
+    })
+
+    this.bodyEl?.querySelector('#wb-cg-analyze')?.addEventListener('click', () => {
+      const combat = this.project.combatProfiles[0]
+      if (combat === undefined) return
+      this.lastCombatAnalysis = CombatAuthoringGraph.analyze_combat_profile(
+        combat,
+        this.project.attachments,
+        this.host.get_active_clips()
+      )
+      this.log(`Combat Analysis: reach=${this.lastCombatAnalysis.minReachMeters}..${this.lastCombatAnalysis.maxReachMeters}m, combos=${this.lastCombatAnalysis.comboReachableCount}, weaponClasses=${this.lastCombatAnalysis.weaponComparison.length}.`)
+    })
+
     const runColliderJob = (allowMainThreadFallback: boolean): void => {
       const meshes = this.host.get_active_skinned_meshes()
       if (meshes.length === 0) {
@@ -1053,6 +1634,9 @@ export class MotionCombatWorkbench {
     })
     this.bodyEl?.querySelector('#wb-step-test')?.addEventListener('click', () => {
       const summary = this.playtest.step_once()
+      if (summary.combatEvents.length > 0) {
+        this.hitboxDebugger.record_events(summary.tick, summary.simulationTime, summary.combatEvents)
+      }
       this.update_3d_diagnostics()
       this.log(`Stepped tick ${summary.tick} (${summary.combatEvents.length} combat event(s)).`)
     })
@@ -1104,9 +1688,43 @@ export class MotionCombatWorkbench {
       this.showDiagnostics3D = (e.target as HTMLInputElement).checked
       this.overlayPool.group.visible = this.showDiagnostics3D
     })
+    this.bodyEl?.querySelector('#wb-studio-paired')?.addEventListener('click', () => {
+      if (!this.testModeActive) this.launch_test_scenario()
+      const ok = this.studio.trigger_paired_interaction('pair_default_clash', this.playtest)
+      this.update_3d_diagnostics()
+      this.log(ok ? 'Triggered synchronized paired interaction between Player and Target.' : 'Launch Test Arena first to trigger paired interaction.')
+    })
+    this.bodyEl?.querySelector('#wb-studio-proportions')?.addEventListener('click', () => {
+      if (this.studio.list_characters().length < 2) this.launch_test_scenario()
+      const rep = this.studio.evaluate_proportion_interaction('actor_player', 'actor_target')
+      this.log(rep !== null ? rep.notes : 'Need 2 studio characters to evaluate proportions.')
+    })
   }
 
   private bind_auto_export_actions (): void {
+    this.bodyEl?.querySelector<HTMLSelectElement>('#wb-export-preset')?.addEventListener('change', (e) => {
+      this.exportPreset = (e.target as HTMLSelectElement).value as UniversalExportPreset
+    })
+
+    this.bodyEl?.querySelector('#wb-inspect-export')?.addEventListener('click', () => {
+      const meshes = this.host.get_active_skinned_meshes()
+      if (meshes.length === 0) {
+        this.log('Load a rigged character first.')
+        return
+      }
+      const skel = meshes[0].skeleton
+      this.lastExportInspection = UniversalExportCenter.inspect_for_export({
+        preset: this.exportPreset,
+        project: this.project,
+        skinnedMeshes: meshes,
+        skeleton: skel,
+        registry: this.registry,
+        clips: Array.from(this.host.get_active_clips().values()),
+        profile: this.project.rigProfiles[0]
+      })
+      this.log(this.lastExportInspection.summary)
+    })
+
     const buildContext = () => {
       const meshes = this.host.get_active_skinned_meshes()
       if (meshes.length === 0) throw new Error('Load a skinned mesh first.')
@@ -1353,6 +1971,57 @@ export class MotionCombatWorkbench {
 
     const playerContacts = this.map_contact_tracks_for_actor(profile, profile, defaultClipId)
     const targetContacts = this.map_contact_tracks_for_actor(profile, targetProfile, defaultClipId)
+
+    this.studio.add_or_update_character({
+      actorId: 'actor_player',
+      label: 'Player',
+      team: 'player',
+      behavior: 'player-controlled',
+      skeleton: skel,
+      skinnedMeshes: meshes,
+      registry: this.registry,
+      rigProfile: profile,
+      combatProfile: combat,
+      secondaryProfile: sec,
+      equipment: this.equipment,
+      clips,
+      contactTracks: playerContacts,
+      defaultClipId,
+      spawnPosition: [0, 0, 0],
+      spawnYawRadians: 0,
+      moveSpeedMps: 2.8
+    })
+    this.studio.add_or_update_character({
+      actorId: 'actor_target',
+      label: 'Test Target',
+      team: 'enemy',
+      behavior: 'stationary',
+      skeleton: targetSkel,
+      registry: targetReg,
+      rigProfile: targetProfile,
+      combatProfile: targetCombat,
+      secondaryProfile: sec,
+      equipment: new EquipmentManager(),
+      clips,
+      contactTracks: targetContacts,
+      defaultClipId,
+      spawnPosition: [0, 0, 1.1],
+      spawnYawRadians: Math.PI,
+      moveSpeedMps: 2.0
+    })
+    this.studio.add_paired_interaction({
+      interactionId: 'pair_default_clash',
+      label: 'Synchronized Clash',
+      kind: 'parry-clash',
+      initiatorActorId: 'actor_player',
+      responderActorId: 'actor_target',
+      initiatorActionId: combat.defaultActionId,
+      responderReactionClipId: defaultClipId,
+      relativeOffsetMeters: [0, 0, 1.0],
+      syncFacing: true,
+      durationSeconds: 0.5
+    })
+    this.project.pairedInteractions = this.studio.list_paired_interactions()
 
     this.playtest.setup_scenario(scenario, [
       {

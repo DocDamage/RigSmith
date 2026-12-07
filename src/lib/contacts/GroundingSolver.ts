@@ -1,4 +1,5 @@
 import { type Bone, Matrix4, Quaternion, type Skeleton, Vector3 } from 'three'
+import { LocomotionSystem } from '../locomotion/LocomotionSystem.ts'
 import { update_skeleton_world_matrices } from '../motion-runtime/PoseBuffer.ts'
 import {
   type ContactTrack,
@@ -27,6 +28,9 @@ export interface GroundingSolveReport {
     targetWorld: Vector3
     solvedFootWorld: Vector3
     reachErrorMeters: number
+    supportWeight?: number
+    footPitchRad?: number
+    toePivotRad?: number
     rejectedReason?: string
   }>
 }
@@ -286,7 +290,35 @@ export class GroundingSolver {
       if (bones.length < 3) continue
       const ankleBone = bones[bones.length - 1]
 
+      let supportWeight = entry.planted && entry.rejectedReason === undefined ? 1 : 0
+      let footPitchRad = 0
+      let toePivotRad = 0
+
       if (entry.planted && entry.rejectedReason === undefined) {
+        const heelWorld = new Vector3(...entry.limb.heelOffset).applyMatrix4(ankleBone.matrixWorld)
+        const soleWorld = new Vector3(...entry.limb.soleOffset).applyMatrix4(ankleBone.matrixWorld)
+        const toeWorld = new Vector3(...entry.limb.toeOffset).applyMatrix4(ankleBone.matrixWorld)
+        const track = options.contactTracks.get(entry.limb.limbId)
+        let plantedProgress = 0.5
+        if (track !== undefined) {
+          const activeIv = track.intervals.find((iv) => options.nextClipTime >= iv.startTime && options.nextClipTime <= iv.endTime)
+          if (activeIv !== undefined && activeIv.endTime > activeIv.startTime) {
+            plantedProgress = (options.nextClipTime - activeIv.startTime) / (activeIv.endTime - activeIv.startTime)
+          }
+        }
+        const roll = LocomotionSystem.evaluate_foot_roll({
+          limb: entry.limb,
+          heelWorld,
+          soleWorld,
+          toeWorld,
+          world: options.world,
+          plantedProgress,
+          planted: true
+        })
+        supportWeight = roll.supportWeight
+        footPitchRad = roll.footPitchRad
+        toePivotRad = roll.toePivotRad
+
         if (bones.length === 3) {
           this.solve_two_bone_ik(
             bones[0],
@@ -298,7 +330,7 @@ export class GroundingSolver {
         } else {
           this.solve_ccd_ik(bones, entry.targetWorld, 8)
         }
-        this.align_foot_to_normal(ankleBone, entry.surfaceNormal, 0.7)
+        this.align_foot_to_normal(ankleBone, entry.surfaceNormal, 0.7 * Math.max(0.35, supportWeight), footPitchRad * 0.35 + toePivotRad * 0.25)
       }
 
       ankleBone.updateMatrixWorld(true)
@@ -310,6 +342,9 @@ export class GroundingSolver {
         targetWorld: entry.targetWorld.clone(),
         solvedFootWorld: solvedFoot,
         reachErrorMeters: solvedFoot.distanceTo(entry.targetWorld),
+        supportWeight,
+        footPitchRad,
+        toePivotRad,
         rejectedReason: entry.rejectedReason
       })
     }
@@ -410,10 +445,14 @@ export class GroundingSolver {
     bone.updateMatrixWorld(true)
   }
 
-  private align_foot_to_normal (ankleBone: Bone, surfaceNormal: Vector3, blend: number): void {
+  private align_foot_to_normal (ankleBone: Bone, surfaceNormal: Vector3, blend: number, pitchRollRad: number = 0): void {
     const up = new Vector3(0, 1, 0)
     const targetNormal = surfaceNormal.clone().normalize()
     const deltaWorld = new Quaternion().setFromUnitVectors(up, targetNormal)
+    if (Math.abs(pitchRollRad) > 1e-4) {
+      const rollQ = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), Math.max(-0.55, Math.min(0.55, pitchRollRad)))
+      deltaWorld.multiply(rollQ)
+    }
     const currentWorld = ankleBone.getWorldQuaternion(new Quaternion())
     const alignedWorld = deltaWorld.clone().multiply(currentWorld)
     currentWorld.slerp(alignedWorld, blend)

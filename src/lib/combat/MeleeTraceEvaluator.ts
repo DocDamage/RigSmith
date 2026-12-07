@@ -39,6 +39,8 @@ export interface TraceCandidateContact {
   strikeGroupId: string
   traceId: string
   hurtboxId: string
+  sampleIndex?: number
+  substepIndex?: number
   hitPoint: Vector3
   hitNormal: Vector3
   damage: number
@@ -265,6 +267,8 @@ export class MeleeTraceEvaluator {
                   strikeGroupId: win.strikeGroupId,
                   traceId: traceDef.traceId,
                   hurtboxId: hbEntry.def.hurtboxId,
+                  sampleIndex: s,
+                  substepIndex: stepIdx,
                   hitPoint: closest_point_on_segment(pointB, sampleStart, sampleEnd),
                   hitNormal,
                   damage: actionDef.damage,

@@ -13,6 +13,7 @@ import { Rig } from './human-retargeting/Rig.ts'
 import { HumanChainConfig } from './human-retargeting/HumanChainConfig.ts'
 import { RetargetDiagnostics } from './RetargetDiagnostics.ts'
 import { type RestPoseSnapshot } from './interfaces/RestPoseSnapshot'
+import { SmartRetargeter, type SmartRetargetOptions, type SmartRetargetResult } from './SmartRetargeter.ts'
 
 // AnimationRetargetService - Shared service for retargeting animations from one skeleton to another
 // Used by both RetargetAnimationPreview and RetargetAnimationListing
@@ -227,6 +228,32 @@ export class AnimationRetargetService {
 
     console.log(`Retargeted animation: ${source_clip.name} (${new_tracks.length} tracks)`)
     return retargeted_clip
+  }
+
+  /**
+   * Smart Retargeting 2.0: proportion-aware motion transfer with optional IK target
+   * preservation and side-by-side comparison diagnostics.
+   */
+  public retarget_with_smart_retargeting (
+    source_clip: AnimationClip,
+    options?: Partial<Omit<SmartRetargetOptions, 'boneMappings'>>
+  ): SmartRetargetResult | null {
+    const source_skeleton = RetargetUtils.create_skeleton_from_group_object(this.source_armature)
+    if (source_skeleton === null || this.target_skinned_meshes.length === 0) {
+      return null
+    }
+    const target_skeleton = RetargetUtils.clone_skeleton(
+      this.target_skinned_meshes[0].skeleton,
+      this.target_rest_transforms
+    )
+    return SmartRetargeter.retarget(source_clip, source_skeleton, target_skeleton, {
+      boneMappings: this.bone_mappings,
+      proportionAwareTranslation: options?.proportionAwareTranslation ?? true,
+      preserveFootGrounding: options?.preserveFootGrounding ?? true,
+      preserveWeaponGrip: options?.preserveWeaponGrip ?? false,
+      groundY: options?.groundY ?? 0,
+      sampleFps: options?.sampleFps ?? 30
+    })
   }
 
   // #endregion

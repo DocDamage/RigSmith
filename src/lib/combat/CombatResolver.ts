@@ -11,6 +11,10 @@ export interface ResolvedCombatEvent {
   actionId: string
   strikeGroupId: string
   hurtboxId: string
+  traceId?: string
+  sampleIndex?: number
+  substepIndex?: number
+  reason?: string
   damageApplied: number
   hitPoint: [number, number, number]
 }
@@ -79,6 +83,10 @@ export class CombatResolver {
           actionId: c.actionId,
           strikeGroupId: c.strikeGroupId,
           hurtboxId: c.hurtboxId,
+          traceId: c.traceId,
+          sampleIndex: c.sampleIndex,
+          substepIndex: c.substepIndex,
+          reason: 'Suppressed: attacker action was interrupted, parried, or canceled earlier in the same tick.',
           damageApplied: 0,
           hitPoint: [c.hitPoint.x, c.hitPoint.y, c.hitPoint.z]
         })
@@ -105,6 +113,10 @@ export class CombatResolver {
             actionId: c.actionId,
             strikeGroupId: c.strikeGroupId,
             hurtboxId: c.hurtboxId,
+            traceId: c.traceId,
+            sampleIndex: c.sampleIndex,
+            substepIndex: c.substepIndex,
+            reason: `Ignored: victim already hit in strike group "${c.strikeGroupId}" (policy=${c.repeatPolicy}).`,
             damageApplied: 0,
             hitPoint: [c.hitPoint.x, c.hitPoint.y, c.hitPoint.z]
           })
@@ -130,6 +142,10 @@ export class CombatResolver {
           actionId: c.actionId,
           strikeGroupId: c.strikeGroupId,
           hurtboxId: c.hurtboxId,
+          traceId: c.traceId,
+          sampleIndex: c.sampleIndex,
+          substepIndex: c.substepIndex,
+          reason: `Parried by ${victim.actorId} (timed parry active); attacker interrupted.`,
           damageApplied: 0,
           hitPoint: [c.hitPoint.x, c.hitPoint.y, c.hitPoint.z]
         })
@@ -149,6 +165,10 @@ export class CombatResolver {
           actionId: c.actionId,
           strikeGroupId: c.strikeGroupId,
           hurtboxId: c.hurtboxId,
+          traceId: c.traceId,
+          sampleIndex: c.sampleIndex,
+          substepIndex: c.substepIndex,
+          reason: `Blocked by ${victim.actorId} directional guard (20% chip damage=${chipDamage}).`,
           damageApplied: chipDamage,
           hitPoint: [c.hitPoint.x, c.hitPoint.y, c.hitPoint.z]
         })
@@ -171,6 +191,10 @@ export class CombatResolver {
             actionId: c.actionId,
             strikeGroupId: c.strikeGroupId,
             hurtboxId: c.hurtboxId,
+            traceId: c.traceId,
+            sampleIndex: c.sampleIndex,
+            substepIndex: c.substepIndex,
+            reason: `Suppressed by simultaneousTradePolicy (victim priority ${victimAction.interruptionPriority} > ${c.interruptionPriority}).`,
             damageApplied: 0,
             hitPoint: [c.hitPoint.x, c.hitPoint.y, c.hitPoint.z]
           })
@@ -197,6 +221,10 @@ export class CombatResolver {
         actionId: c.actionId,
         strikeGroupId: c.strikeGroupId,
         hurtboxId: c.hurtboxId,
+        traceId: c.traceId,
+        sampleIndex: c.sampleIndex,
+        substepIndex: c.substepIndex,
+        reason: `Hit ${c.hurtboxId} via trace "${c.traceId}" sample #${c.sampleIndex ?? 0} substep #${c.substepIndex ?? 0} for ${appliedDamage} dmg.`,
         damageApplied: appliedDamage,
         hitPoint: [c.hitPoint.x, c.hitPoint.y, c.hitPoint.z]
       })

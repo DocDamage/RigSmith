@@ -1,3 +1,9 @@
+import { type AnimationLayerStackData } from '../animation-editor/NonDestructiveAnimationStack.ts'
+import { type CombatGraphDocument } from '../combat/CombatAuthoringGraph.ts'
+import { type PairedInteractionDefinition } from '../playtest/MultiCharacterStudio.ts'
+import { type AnatomyAnalysisReport } from '../rigging/CharacterAnatomyAnalyzer.ts'
+import { type TailProceduralConfig, type WingRigConfig } from '../secondary-motion/ProceduralWingTailSystem.ts'
+
 export const MOTION_PROJECT_SCHEMA_VERSION = 1
 export const MOTION_RUNTIME_VERSION = '1.0.0'
 
@@ -465,6 +471,12 @@ export interface MotionProject {
   scenarios: TestScenario[]
   recipes: AutomationRecipe[]
   bakes: BakeRecord[]
+  anatomyReports?: AnatomyAnalysisReport[]
+  animationStacks?: AnimationLayerStackData[]
+  combatGraphs?: CombatGraphDocument[]
+  wingProfiles?: WingRigConfig[]
+  tailConfigs?: TailProceduralConfig[]
+  pairedInteractions?: PairedInteractionDefinition[]
   createdAtIso: string
   updatedAtIso: string
 }
