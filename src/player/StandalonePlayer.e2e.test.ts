@@ -15,13 +15,71 @@ import { create_default_test_obstacles } from '../lib/playtest/PlaytestRunner.ts
 import { RigCapabilityMapper } from '../lib/rigging/RigCapabilityMapper.ts'
 import { RigIdentityRegistry } from '../lib/rigging/RigIdentityRegistry.ts'
 
-function find_browser_executable (): string | null {
-  const candidates = [
-    'C:/Program Files/Google/Chrome/Application/chrome.exe',
-    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+const BROWSER_ENV_OVERRIDE = 'M2M_E2E_BROWSER'
+
+const BROWSER_COMMAND_NAMES = [
+  'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'microsoft-edge-stable'
+]
+
+function well_known_browser_paths (platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
+  if (platform === 'win32') {
+    const roots = [env.PROGRAMFILES ?? 'C:/Program Files', env['PROGRAMFILES(X86)'] ?? 'C:/Program Files (x86)', env.LOCALAPPDATA]
+      .filter((root): root is string => root !== undefined && root !== '')
+    return roots.flatMap((root) => [
+      `${root}/Google/Chrome/Application/chrome.exe`,
+      `${root}/Microsoft/Edge/Application/msedge.exe`
+    ])
+  }
+  if (platform === 'darwin') {
+    return [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
+    ]
+  }
+  return [
+    ...BROWSER_COMMAND_NAMES.map((name) => `/usr/bin/${name}`),
+    '/opt/google/chrome/chrome',
+    '/snap/bin/chromium'
   ]
-  return candidates.find((p) => existsSync(p)) ?? null
 }
+
+function browsers_on_path (platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
+  const pathValue = env.PATH ?? env.Path ?? ''
+  const dirs = pathValue.split(platform === 'win32' ? ';' : ':').filter((dir) => dir !== '')
+  const names = platform === 'win32' ? ['chrome.exe', 'msedge.exe'] : BROWSER_COMMAND_NAMES
+  return dirs.flatMap((dir) => names.map((name) => `${dir}/${name}`))
+}
+
+/**
+ * Resolves a Chromium-family browser for the E2E run. Order: explicit env override,
+ * a Playwright-managed Chromium, OS install locations, then PATH.
+ * CI (ubuntu runners ship Chrome/Chromium/Edge) sets the override explicitly.
+ */
+function find_browser_executable (
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (path: string) => boolean = existsSync,
+  playwrightManagedPath: () => string = () => chromium.executablePath()
+): string | null {
+  const override = env[BROWSER_ENV_OVERRIDE]
+  if (override !== undefined && override !== '') {
+    if (!exists(override)) throw new Error(`${BROWSER_ENV_OVERRIDE} points to a missing browser executable: ${override}`)
+    return override
+  }
+  let managed: string | null
+  try { managed = playwrightManagedPath() } catch { managed = null }
+  const candidates = [
+    ...(managed !== null && managed !== '' ? [managed] : []),
+    ...well_known_browser_paths(platform, env),
+    ...browsers_on_path(platform, env)
+  ]
+  return candidates.find((candidate) => exists(candidate)) ?? null
+}
+
+const E2E_BROWSER = find_browser_executable()
+// CI must never silently skip the browser E2E run; local machines without a browser skip it visibly.
+const BROWSER_REQUIRED = process.env.CI !== undefined && process.env.CI !== '' && process.env.CI !== 'false'
 
 async function build_skinned_character_glb (options: {
   rigName: string
@@ -128,11 +186,39 @@ function content_type_for_path (path: string): string {
   return 'application/octet-stream'
 }
 
+describe('E2E browser discovery', () => {
+  const noManaged = (): string => { throw new Error('not installed') }
+
+  it('finds the runner Chrome on Linux through PATH', () => {
+    const present = new Set(['/usr/local/sbin/google-chrome'])
+    const found = find_browser_executable('linux', { PATH: '/usr/local/bin:/usr/local/sbin' }, (p) => present.has(p), noManaged)
+    expect(found).toBe('/usr/local/sbin/google-chrome')
+  })
+
+  it('finds Chromium-family browsers at standard Linux and per-user Windows locations', () => {
+    expect(find_browser_executable('linux', {}, (p) => p === '/usr/bin/chromium-browser', noManaged)).toBe('/usr/bin/chromium-browser')
+    const userChrome = 'C:/Users/dev/AppData/Local/Google/Chrome/Application/chrome.exe'
+    expect(find_browser_executable('win32', { LOCALAPPDATA: 'C:/Users/dev/AppData/Local' }, (p) => p === userChrome, noManaged)).toBe(userChrome)
+  })
+
+  it('prefers the explicit override and rejects a stale override path', () => {
+    const env = { M2M_E2E_BROWSER: '/custom/chrome', PATH: '/usr/bin' }
+    expect(find_browser_executable('linux', env, () => true, noManaged)).toBe('/custom/chrome')
+    expect(() => find_browser_executable('linux', env, (p) => p !== '/custom/chrome', noManaged)).toThrow(/M2M_E2E_BROWSER/)
+  })
+
+  it('reports no browser instead of guessing', () => {
+    expect(find_browser_executable('linux', { PATH: '/usr/bin' }, () => false, noManaged)).toBeNull()
+  })
+})
+
 describe('Standalone Player End-to-End Browser Verification', () => {
-  it('exports real multi-character GLBs, serves the standalone player over HTTP, and executes grounding, movement, combat, replay, and .m2m.zip persistence', async () => {
-    const executablePath = find_browser_executable()
+  it.runIf(E2E_BROWSER !== null || BROWSER_REQUIRED)('exports real multi-character GLBs, serves the standalone player over HTTP, and executes grounding, movement, combat, replay, and .m2m.zip persistence', async () => {
+    const executablePath = E2E_BROWSER
     if (executablePath === null) {
-      throw new Error('No Chromium/Edge browser executable found for E2E test.')
+      throw new Error(
+        `No Chromium-family browser found for the E2E test. Install Chrome, Chromium, or Edge, or set ${BROWSER_ENV_OVERRIDE} to its executable path.`
+      )
     }
 
     const heroGlb = await build_skinned_character_glb({
