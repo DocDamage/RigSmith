@@ -1,4 +1,5 @@
 import { type Bone, Vector3 } from 'three'
+import { CommandHistory, snapshot_command } from '../../history/CommandHistory.ts'
 import { CharacterAnatomyAnalyzer } from '../../rigging/CharacterAnatomyAnalyzer.ts'
 import { BONE_REFERENCE_CATEGORY_LABELS, find_dangling_bone_references } from '../../rigging/BoneReferenceIndex.ts'
 import {
@@ -6,16 +7,27 @@ import {
   type TailBehaviorPreset,
   type WingFlightMode
 } from '../../secondary-motion/ProceduralWingTailSystem.ts'
-import { type WorkbenchSession } from '../WorkbenchSession.ts'
-import { escape_html, render_shared_timeline, type WorkspaceController } from './WorkspaceController.ts'
+import { type RigEditorContext, type WorkbenchSession } from '../WorkbenchSession.ts'
+import { bind_control, escape_html, patch_workspace, render_shared_timeline, type WorkspaceController } from './WorkspaceController.ts'
 
 /** Rig & AI tab: rig intelligence, anatomy, bone-chain editing, wings and tails. */
 export class RigWorkspace implements WorkspaceController {
   private readonly session: WorkbenchSession
   private body: HTMLElement | null = null
+  private readonly histories = new WeakMap<RigEditorContext, CommandHistory>()
 
   constructor (session: WorkbenchSession) {
     this.session = session
+  }
+
+  public history (): CommandHistory {
+    const editor = this.session.editor
+    let history = this.histories.get(editor)
+    if (history === undefined) {
+      history = new CommandHistory()
+      this.histories.set(editor, history)
+    }
+    return history
   }
 
   public render (body: HTMLElement): void {
@@ -39,22 +51,30 @@ export class RigWorkspace implements WorkspaceController {
         .join('')
     const chains = this.session.editor.tailBuilder.get_chains()
     const anat = this.session.editor.lastAnatomyReport
+    const tail = this.session.editor.tailFormState
+    const customizedTail = tail.direction.some((value, axis) => value !== [0, 0, -1][axis]) ||
+      !tail.includeTerminalTipBone
 
-    body.innerHTML = `
+    patch_workspace(body, `
       ${timelineHtml}
       ${this.render_dangling_references_card()}
-      <div class="m2m-wb-card">
-        <strong>Universal Rig Intelligence (#1)</strong>
-        <div>Supported: <code>${caps}</code> | Limbs: <strong>${profile?.supportLimbs.length ?? 0}</strong> | Chains: <strong>${chains.length}</strong></div>
-        <div>${anat !== null ? `Archetype: <span class="m2m-wb-badge ok">${anat.archetype}</span> Conf: <strong>${Math.round(anat.overallConfidence * 100)}%</strong> Ambiguous: <strong>${anat.ambiguousJoints.length}</strong>` : `Missing: <small>${missing}</small>`}</div>
+      <div class="m2m-wb-card" data-wb-section="1">
+        <strong>Rig capabilities</strong>
+        <div>Supported: <code>${escape_html(caps)}</code> | Limbs: <strong>${profile?.supportLimbs.length ?? 0}</strong> | Chains: <strong>${chains.length}</strong></div>
+        <div>${anat !== null ? `Suggested rig type: <strong>${anat.archetype}</strong>. Mapping confidence: ${Math.round(anat.overallConfidence * 100)}%.` : `Missing: <small>${escape_html(missing)}</small>`}</div>
+        ${anat !== null && anat.ambiguousJoints.length > 0 ? `<details data-wb-section="anatomy-review">
+          <summary>Review ${anat.ambiguousJoints.length} uncertain joints</summary>
+          <ul>${anat.ambiguousJoints.map((joint) => `<li>${escape_html(joint.boneName)} · ${escape_html(joint.reason)}</li>`).join('')}</ul>
+          <p class="mx-standard-only">Switch to Pro to select or edit individual joints.</p>
+        </details>` : ''}
         <div class="m2m-wb-row">
           <button type="button" class="m2m-wb-btn primary" id="wb-analyze-anatomy">Analyze Anatomy</button>
           <button type="button" class="m2m-wb-btn" id="wb-apply-anatomy" ${anat !== null ? '' : 'disabled'}>Apply Proposal</button>
           <button type="button" class="m2m-wb-btn" id="wb-refresh-rig">Refresh Profile</button>
         </div>
       </div>
-      <div class="m2m-wb-card">
-        <strong>Visual Bone-Chain Editor (#1)</strong>
+      <div class="m2m-wb-card mx-pro-only" data-wb-section="2">
+        <strong>Edit bone chains</strong>
         <div class="m2m-wb-row">
           <label>Bone <select id="wb-edit-bone" class="m2m-wb-btn">${editBoneOptions}</select></label>
           <button type="button" class="m2m-wb-btn" id="wb-bone-split">Split</button>
@@ -64,8 +84,15 @@ export class RigWorkspace implements WorkspaceController {
           <button type="button" class="m2m-wb-btn" id="wb-bone-undo" ${this.session.editor.boneEditor.can_undo() ? '' : 'disabled'}>Undo</button>
         </div>
       </div>
-      <div class="m2m-wb-card">
-        <strong>Procedural Wings &amp; Tail Rigging (#5)</strong>
+      <div class="m2m-wb-card" data-wb-section="3">
+        <strong>Wings and tails</strong>
+        ${this.session.host.viewport === undefined ? '' : `
+          <div class="m2m-wb-row" data-wb-section="tail-handles">
+            <button type="button" class="m2m-wb-btn" id="wb-move-tail-tip">Move Tail Tip</button>
+            <button type="button" class="m2m-wb-btn" id="wb-move-tail-bend">Move Tail Bend</button>
+            <button type="button" class="m2m-wb-btn" id="wb-pick-tail-base">Pick Tail Base</button>
+            <label><input type="checkbox" id="wb-tail-snap" ${this.session.host.viewport.snap ? 'checked' : ''} /> Snap 5 cm</label>
+          </div>`}
         <div class="m2m-wb-row">
           <label>Parent Bone <select id="wb-tail-parent" class="m2m-wb-btn">${boneOptions}</select></label>
           <label>Segments <input id="wb-tail-segs" type="number" min="2" max="12" value="${this.session.editor.tailFormState.segmentCount}" style="width:48px" /></label>
@@ -75,11 +102,12 @@ export class RigWorkspace implements WorkspaceController {
           <label>Droop (m) <input id="wb-tail-droop" type="number" min="-1" max="2" step="0.05" value="${this.session.editor.tailFormState.droopMeters}" style="width:56px" /></label>
           <label>Radius (m) <input id="wb-tail-rad" type="number" min="0.1" max="1.5" step="0.05" value="${this.session.editor.tailFormState.influenceRadius}" style="width:56px" /></label>
         </div>
-        <div class="m2m-wb-row">
-          <label>Dir X/Y/Z
-            <input id="wb-tail-dx" type="number" step="0.1" value="${this.session.editor.tailFormState.direction[0]}" style="width:42px" />
-            <input id="wb-tail-dy" type="number" step="0.1" value="${this.session.editor.tailFormState.direction[1]}" style="width:42px" />
-            <input id="wb-tail-dz" type="number" step="0.1" value="${this.session.editor.tailFormState.direction[2]}" style="width:42px" />
+        ${customizedTail ? '<p class="mx-standard-only">Custom tail settings active. Switch to Pro to edit direction or tip.</p>' : ''}
+        <div class="m2m-wb-row mx-pro-only" data-wb-section="tail-direction">
+          <label>Direction
+            <input id="wb-tail-dx" aria-label="Tail direction X" type="number" step="0.1" value="${this.session.editor.tailFormState.direction[0]}" style="width:42px" />
+            <input id="wb-tail-dy" aria-label="Tail direction Y" type="number" step="0.1" value="${this.session.editor.tailFormState.direction[1]}" style="width:42px" />
+            <input id="wb-tail-dz" aria-label="Tail direction Z" type="number" step="0.1" value="${this.session.editor.tailFormState.direction[2]}" style="width:42px" />
           </label>
           <label><input type="checkbox" id="wb-tail-tip" ${this.session.editor.tailFormState.includeTerminalTipBone ? 'checked' : ''} /> Terminal tip bone</label>
         </div>
@@ -89,9 +117,16 @@ export class RigWorkspace implements WorkspaceController {
           <button type="button" class="m2m-wb-btn" id="wb-delete-tail" ${chains.length > 0 ? '' : 'disabled'}>Delete</button>
           <button type="button" class="m2m-wb-btn" id="wb-undo-tail" ${this.session.editor.tailBuilder.can_undo() ? '' : 'disabled'}>Undo</button>
         </div>
-        <div class="m2m-wb-row">
-          <label>L Wing Root <select id="wb-wing-left-bone" class="m2m-wb-btn">${wingBoneOptions(this.session.editor.manualWingLeftBoneName)}</select></label>
-          <label>R Wing Root <select id="wb-wing-right-bone" class="m2m-wb-btn">${wingBoneOptions(this.session.editor.manualWingRightBoneName)}</select></label>
+        <p class="mx-standard-only">${this.session.editor.manualWingLeftBoneName !== '' || this.session.editor.manualWingRightBoneName !== ''
+          ? 'Custom wing joints are active. Switch to Pro to edit them.'
+          : 'Flight uses mapped wing roots. Switch to Pro to choose different joints.'}</p>
+        <div class="m2m-wb-row mx-pro-only" data-wb-section="wing-roots">
+          <label>Left wing root <select id="wb-wing-left-bone" class="m2m-wb-btn">${wingBoneOptions(this.session.editor.manualWingLeftBoneName)}</select></label>
+          <label>Right wing root <select id="wb-wing-right-bone" class="m2m-wb-btn">${wingBoneOptions(this.session.editor.manualWingRightBoneName)}</select></label>
+          ${this.session.host.viewport === undefined ? '' : `
+            <button type="button" class="m2m-wb-btn" id="wb-pick-wing-left">Pick Left Wing</button>
+            <button type="button" class="m2m-wb-btn" id="wb-pick-wing-right">Pick Right Wing</button>
+            <button type="button" class="m2m-wb-btn" id="wb-mirror-wing">Suggest Opposite Wing</button>`}
         </div>
         <div class="m2m-wb-row">
           <label>Wing Mode
@@ -111,16 +146,15 @@ export class RigWorkspace implements WorkspaceController {
               <option value="counterbalance" ${this.session.editor.tailPreset === 'counterbalance' ? 'selected' : ''}>Counterbalance</option>
             </select>
           </label>
-          <button type="button" class="m2m-wb-btn" id="wb-gen-flight">Gen Flight Cycle</button>
+          <button type="button" class="m2m-wb-btn" id="wb-gen-flight">Create Flight Animation</button>
         </div>
       </div>
-      <div class="m2m-wb-log">${escape_html(this.session.lastLog)}</div>
-    `
+    `)
     this.bind_rig_actions()
   }
 
   private bind_rig_actions (): void {
-    this.body?.querySelector('#wb-analyze-anatomy')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-analyze-anatomy'), 'click', () => {
       const meshes = this.session.editor.meshes
       if (meshes.length === 0) {
         this.session.log('Load a rigged mesh first to analyze anatomy.')
@@ -132,19 +166,28 @@ export class RigWorkspace implements WorkspaceController {
       this.session.log(`Anatomy: ${this.session.editor.lastAnatomyReport.archetype} (${Math.round(this.session.editor.lastAnatomyReport.overallConfidence * 100)}% conf, ${this.session.editor.lastAnatomyReport.proposedProfile.supportLimbs.length} limbs, ${this.session.editor.lastAnatomyReport.proposedWings.length} wings, ${this.session.editor.lastAnatomyReport.ambiguousJoints.length} ambiguous).`)
     })
 
-    this.body?.querySelector('#wb-apply-anatomy')?.addEventListener('click', () => {
-      if (this.session.editor.lastAnatomyReport === null) return
-      this.session.project.rigProfiles[0] = this.session.editor.lastAnatomyReport.proposedProfile
-      if (this.session.editor.lastAnatomyReport.proposedSecondaryChains.length > 0 && this.session.editor.tailBuilder.get_chains().length === 0) {
-        this.session.editor.tailBuilder.set_chains(this.session.editor.lastAnatomyReport.proposedSecondaryChains)
-        if (this.session.project.secondaryMotionProfiles[0] !== undefined) {
-          this.session.project.secondaryMotionProfiles[0].chains = this.session.editor.tailBuilder.get_chains()
-        }
+    bind_control(this.body?.querySelector('#wb-apply-anatomy'), 'click', () => {
+      const editor = this.session.editor
+      const report = editor.lastAnatomyReport
+      if (report === null) return
+      const before = { profiles: this.session.project.rigProfiles, chains: editor.tailBuilder.get_chains() }
+      const after = {
+        profiles: [report.proposedProfile, ...before.profiles.slice(1)],
+        chains: before.chains.length > 0 ? before.chains : report.proposedSecondaryChains
       }
-      this.session.log(`Applied proposed ${this.session.editor.lastAnatomyReport.archetype} profile (${this.session.editor.lastAnatomyReport.proposedProfile.supportLimbs.length} support limbs).`)
+      const restore = (state: typeof before): void => {
+        editor.tailBuilder.set_chains(state.chains)
+        this.session.project.rigProfiles = state.profiles
+        const secondary = this.session.project.secondaryMotionProfiles[0]
+        if (secondary !== undefined) secondary.chains = editor.tailBuilder.get_chains()
+        this.session.render()
+      }
+      restore(after)
+      this.history().push(snapshot_command('Apply anatomy mapping', before, after, restore))
+      this.session.log(`Applied the suggested ${report.archetype} profile with ${report.proposedProfile.supportLimbs.length} support limbs.`)
     })
 
-    this.body?.querySelector<HTMLSelectElement>('#wb-edit-bone')?.addEventListener('change', (e) => {
+    bind_control(this.body?.querySelector<HTMLSelectElement>('#wb-edit-bone'), 'change', (e) => {
       this.session.editor.selectedEditBoneName = (e.target as HTMLSelectElement).value
     })
 
@@ -179,11 +222,11 @@ export class RigWorkspace implements WorkspaceController {
       }
     }
 
-    this.body?.querySelector('#wb-bone-split')?.addEventListener('click', () => runBoneEdit('split'))
-    this.body?.querySelector('#wb-bone-merge')?.addEventListener('click', () => runBoneEdit('merge'))
-    this.body?.querySelector('#wb-bone-extend')?.addEventListener('click', () => runBoneEdit('extend'))
-    this.body?.querySelector('#wb-bone-mirror')?.addEventListener('click', () => runBoneEdit('mirror'))
-    this.body?.querySelector('#wb-bone-undo')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-bone-split'), 'click', () => runBoneEdit('split'))
+    bind_control(this.body?.querySelector('#wb-bone-merge'), 'click', () => runBoneEdit('merge'))
+    bind_control(this.body?.querySelector('#wb-bone-extend'), 'click', () => runBoneEdit('extend'))
+    bind_control(this.body?.querySelector('#wb-bone-mirror'), 'click', () => runBoneEdit('mirror'))
+    bind_control(this.body?.querySelector('#wb-bone-undo'), 'click', () => {
       const meshes = this.session.editor.meshes
       if (meshes.length === 0) return
       if (this.session.editor.boneEditor.undo(this.session.editor.skeleton, meshes, this.session.editor.registry)) {
@@ -192,19 +235,19 @@ export class RigWorkspace implements WorkspaceController {
       }
     })
 
-    this.body?.querySelector<HTMLSelectElement>('#wb-wing-left-bone')?.addEventListener('change', (e) => {
+    bind_control(this.body?.querySelector<HTMLSelectElement>('#wb-wing-left-bone'), 'change', (e) => {
       this.session.editor.manualWingLeftBoneName = (e.target as HTMLSelectElement).value
     })
-    this.body?.querySelector<HTMLSelectElement>('#wb-wing-right-bone')?.addEventListener('change', (e) => {
+    bind_control(this.body?.querySelector<HTMLSelectElement>('#wb-wing-right-bone'), 'change', (e) => {
       this.session.editor.manualWingRightBoneName = (e.target as HTMLSelectElement).value
     })
-    this.body?.querySelector<HTMLSelectElement>('#wb-wing-mode')?.addEventListener('change', (e) => {
+    bind_control(this.body?.querySelector<HTMLSelectElement>('#wb-wing-mode'), 'change', (e) => {
       this.session.editor.wingMode = (e.target as HTMLSelectElement).value as WingFlightMode
     })
-    this.body?.querySelector<HTMLSelectElement>('#wb-tail-preset')?.addEventListener('change', (e) => {
+    bind_control(this.body?.querySelector<HTMLSelectElement>('#wb-tail-preset'), 'change', (e) => {
       this.session.editor.tailPreset = (e.target as HTMLSelectElement).value as TailBehaviorPreset
     })
-    this.body?.querySelector('#wb-gen-flight')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-gen-flight'), 'click', () => {
       const meshes = this.session.editor.meshes
       if (meshes.length === 0) {
         this.session.log('Load a rigged mesh first.')
@@ -247,7 +290,7 @@ export class RigWorkspace implements WorkspaceController {
           }))
 
       if (wingConfigs.length === 0) {
-        this.session.log('No wings detected or mapped. Select Left/Right Wing Root bones (not the root bone) or analyze a winged rig first.')
+        this.session.log('No wings detected or mapped. Check the rig or switch to Pro to assign wing joints.', 'warning', 'review-rig')
         return
       }
 
@@ -258,17 +301,23 @@ export class RigWorkspace implements WorkspaceController {
         registry: this.session.editor.registry,
         pelvisBoneId: this.session.project.rigProfiles[0]?.pelvisBoneId
       })
-      this.session.editor.lastBakedClip = flightClip
+      this.session.remember_bake(flightClip)
       this.session.project.wingProfiles = wingConfigs
       this.session.log(`Generated "${flightClip.name}" (${flightClip.duration.toFixed(2)}s, ${wingConfigs.length} wing(s), mode=${this.session.editor.wingMode}).`)
     })
 
-    this.body?.querySelector('#wb-refresh-rig')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-refresh-rig'), 'click', () => {
       this.session.sync_editor()
       this.session.log(`Profile refreshed: ${this.session.project.rigProfiles[0]?.supportLimbs.length ?? 0} limb(s).`)
     })
 
-    this.body?.querySelector('#wb-add-tail')?.addEventListener('click', () => {
+    for (const control of this.body?.querySelectorAll('#wb-tail-parent, [id^="wb-tail-"]:is(input, select)') ?? []) {
+      if (control.id === 'wb-tail-preset' || control.id === 'wb-tail-snap') continue
+      bind_control(control, 'change', () => this.read_tail_settings())
+    }
+    this.bind_viewport_actions()
+
+    bind_control(this.body?.querySelector('#wb-add-tail'), 'click', () => {
       const meshes = this.session.editor.meshes
       if (meshes.length === 0) {
         this.session.log('No active skinned mesh found in viewport.')
@@ -295,7 +344,7 @@ export class RigWorkspace implements WorkspaceController {
       }
     })
 
-    this.body?.querySelector('#wb-resample-tail')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-resample-tail'), 'click', () => {
       const meshes = this.session.editor.meshes
       const chain = this.session.editor.tailBuilder.get_chains()[0]
       if (meshes.length === 0 || chain === undefined) return
@@ -320,7 +369,7 @@ export class RigWorkspace implements WorkspaceController {
       }
     })
 
-    this.body?.querySelector('#wb-delete-tail')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-delete-tail'), 'click', () => {
       const meshes = this.session.editor.meshes
       const chain = this.session.editor.tailBuilder.get_chains()[0]
       if (meshes.length === 0 || chain === undefined) return
@@ -330,7 +379,7 @@ export class RigWorkspace implements WorkspaceController {
       }
     })
 
-    this.body?.querySelector('#wb-undo-tail')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-undo-tail'), 'click', () => {
       const meshes = this.session.editor.meshes
       if (meshes.length === 0) return
       if (this.session.editor.tailBuilder.undo(this.session.editor.skeleton, meshes, this.session.editor.registry)) {
@@ -340,29 +389,111 @@ export class RigWorkspace implements WorkspaceController {
     })
   }
 
-  private read_tail_curve_from_form (parentBone: Bone): Vector3[] {
-    const segInput = this.body?.querySelector<HTMLInputElement>('#wb-tail-segs')
-    const lenInput = this.body?.querySelector<HTMLInputElement>('#wb-tail-len')
-    const droopInput = this.body?.querySelector<HTMLInputElement>('#wb-tail-droop')
-    const radInput = this.body?.querySelector<HTMLInputElement>('#wb-tail-rad')
-    const dxInput = this.body?.querySelector<HTMLInputElement>('#wb-tail-dx')
-    const dyInput = this.body?.querySelector<HTMLInputElement>('#wb-tail-dy')
-    const dzInput = this.body?.querySelector<HTMLInputElement>('#wb-tail-dz')
+  private bind_viewport_actions (): void {
+    const viewport = this.session.host.viewport
+    if (viewport === undefined) return
+    const editor = this.session.editor
+    const restore = (settings: RigEditorContext['tailFormState']): void => {
+      editor.tailFormState = structuredClone(settings)
+      this.session.render()
+    }
+    const editTail = (label: string, next: RigEditorContext['tailFormState']): void => {
+      const before = structuredClone(editor.tailFormState)
+      if (JSON.stringify(before) === JSON.stringify(next)) return
+      restore(next)
+      this.history().push(snapshot_command(label, before, next, restore))
+      this.session.log(`${label}. Use Create Tail or Resample to apply the shape.`)
+    }
+    bind_control(this.body?.querySelector('#wb-tail-snap'), 'change', (event) => {
+      viewport.set_snap((event.target as HTMLInputElement).checked)
+    })
+    bind_control(this.body?.querySelector('#wb-pick-tail-base'), 'click', () => {
+      this.session.stop_preview()
+      if (editor.skeleton.bones.length === 0) return
+      viewport.pick_bone(editor.skeleton.bones, (bone) => {
+        editTail('Set tail base', { ...structuredClone(editor.tailFormState), parentBoneName: bone.name })
+      })
+      this.session.log('Click a highlighted joint to place the tail base.', 'ready')
+    })
+    const moveTail = (handle: 'tip' | 'bend'): void => {
+      const parent = editor.skeleton.bones.find((bone) => bone.name === editor.tailFormState.parentBoneName)
+      if (parent === undefined) return
+      this.session.stop_preview()
+      const curve = this.read_tail_curve_from_form(parent)
+      const origin = parent.getWorldPosition(new Vector3())
+      const index = handle === 'tip' ? 2 : 1
+      const position = curve[index]
+      const initialDroop = editor.tailFormState.droopMeters
+      if (!viewport.move(position, (world) => {
+        const next = structuredClone(editor.tailFormState)
+        if (handle === 'bend') {
+          next.droopMeters = Math.max(-1, Math.min(2, initialDroop + (position.y - world.y) / 0.45))
+        } else {
+          const delta = world.sub(origin)
+          delta.y += next.droopMeters
+          next.lengthMeters = Math.max(0.2, Math.min(5, delta.length()))
+          if (delta.lengthSq() > 1e-6) next.direction = delta.normalize().toArray()
+        }
+        editTail(handle === 'tip' ? 'Moved tail tip' : 'Moved tail bend', next)
+      }, [[origin, ...curve]])) return
+      this.session.log(handle === 'tip' ? 'Drag the X, Y or Z arrows to move the tail tip.' : 'Drag the Y arrow to adjust the tail bend.', 'ready')
+    }
+    bind_control(this.body?.querySelector('#wb-move-tail-tip'), 'click', () => moveTail('tip'))
+    bind_control(this.body?.querySelector('#wb-move-tail-bend'), 'click', () => moveTail('bend'))
+    const setWing = (side: 'Left' | 'Right', name: string): void => {
+      const key = side === 'Left' ? 'manualWingLeftBoneName' : 'manualWingRightBoneName'
+      const restoreWing = (value: string): void => {
+        editor[key] = value
+        this.session.render()
+      }
+      const before = editor[key]
+      if (before === name) return
+      restoreWing(name)
+      this.history().push(snapshot_command(`Set ${side.toLowerCase()} wing root`, before, name, restoreWing))
+      this.session.log(`${side} wing root set to “${name}”.`)
+    }
+    for (const side of ['Left', 'Right'] as const) {
+      bind_control(this.body?.querySelector(`#wb-pick-wing-${side.toLowerCase()}`), 'click', () => {
+        this.session.stop_preview()
+        viewport.pick_bone(editor.skeleton.bones.slice(1), (bone) => setWing(side, bone.name))
+        this.session.log(`Click a highlighted joint for the ${side.toLowerCase()} wing root.`, 'ready')
+      })
+    }
+    bind_control(this.body?.querySelector('#wb-mirror-wing'), 'click', () => {
+      const left = editor.manualWingLeftBoneName
+      const right = editor.manualWingRightBoneName
+      const name = left !== '' ? left.replace(/left/gi, 'right').replace(/([_.-])l$/i, '$1r')
+        : right.replace(/right/gi, 'left').replace(/([_.-])r$/i, '$1l')
+      const mirror = editor.skeleton.bones.find((bone) => bone.name.toLowerCase() === name.toLowerCase())
+      if (mirror !== undefined && name !== (left || right)) setWing(left !== '' ? 'Right' : 'Left', mirror.name)
+      else this.session.log('No matching opposite joint was found. Pick the other wing root in the viewport.', 'warning')
+    })
+  }
+
+  private read_tail_settings (): void {
+    const settings = this.session.editor.tailFormState
+    const read = (id: string, fallback: number): number => {
+      const value = this.body?.querySelector<HTMLInputElement>(id)?.valueAsNumber
+      return value !== undefined && Number.isFinite(value) ? value : fallback
+    }
     const tipCheckbox = this.body?.querySelector<HTMLInputElement>('#wb-tail-tip')
     const parentSelect = this.body?.querySelector<HTMLSelectElement>('#wb-tail-parent')
 
-    this.session.editor.tailFormState.parentBoneName = parentSelect?.value ?? parentBone.name
-    this.session.editor.tailFormState.segmentCount = Math.max(2, Math.min(12, Number(segInput?.value ?? this.session.editor.tailFormState.segmentCount) || 4))
-    this.session.editor.tailFormState.lengthMeters = Math.max(0.2, Number(lenInput?.value ?? this.session.editor.tailFormState.lengthMeters) || 0.9)
-    this.session.editor.tailFormState.droopMeters = Number(droopInput?.value ?? this.session.editor.tailFormState.droopMeters) || 0
-    this.session.editor.tailFormState.influenceRadius = Math.max(0.08, Number(radInput?.value ?? this.session.editor.tailFormState.influenceRadius) || 0.45)
-    this.session.editor.tailFormState.direction = [
-      Number(dxInput?.value ?? this.session.editor.tailFormState.direction[0]) || 0,
-      Number(dyInput?.value ?? this.session.editor.tailFormState.direction[1]) || 0,
-      Number(dzInput?.value ?? this.session.editor.tailFormState.direction[2]) || -1
+    settings.parentBoneName = parentSelect?.value ?? settings.parentBoneName
+    settings.segmentCount = Math.max(2, Math.min(12, Math.round(read('#wb-tail-segs', settings.segmentCount))))
+    settings.lengthMeters = Math.max(0.2, read('#wb-tail-len', settings.lengthMeters))
+    settings.droopMeters = read('#wb-tail-droop', settings.droopMeters)
+    settings.influenceRadius = Math.max(0.08, read('#wb-tail-rad', settings.influenceRadius))
+    settings.direction = [
+      read('#wb-tail-dx', settings.direction[0]),
+      read('#wb-tail-dy', settings.direction[1]),
+      read('#wb-tail-dz', settings.direction[2])
     ]
-    this.session.editor.tailFormState.includeTerminalTipBone = tipCheckbox?.checked ?? this.session.editor.tailFormState.includeTerminalTipBone
+    settings.includeTerminalTipBone = tipCheckbox?.checked ?? settings.includeTerminalTipBone
+  }
 
+  private read_tail_curve_from_form (parentBone: Bone): Vector3[] {
+    this.read_tail_settings()
     parentBone.updateMatrixWorld(true)
     const origin = parentBone.getWorldPosition(new Vector3())
     const dir = new Vector3(...this.session.editor.tailFormState.direction)

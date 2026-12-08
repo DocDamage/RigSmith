@@ -77,6 +77,10 @@ export class MixamoMarkerOverlay {
     return this.symmetry_enabled
   }
 
+  public is_dragging (): boolean {
+    return this.active_drag_key !== null
+  }
+
   public set_on_markers_updated (cb: (markers: MixamoMarkers) => void): void {
     this.on_markers_updated = cb
   }

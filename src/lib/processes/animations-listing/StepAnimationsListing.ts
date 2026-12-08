@@ -490,7 +490,7 @@ export class StepAnimationsListing extends EventTarget {
     }
   }
 
-  private play_animation (animation_id: string | null): void {
+  public play_animation (animation_id: string | null): void {
     if (animation_id === null) {
       return
     }
@@ -541,6 +541,7 @@ export class StepAnimationsListing extends EventTarget {
     // Update the animation player with the current animation and all actions
     if (all_animation_actions.length > 0) {
       this.animation_player.set_animation(clip_to_play, all_animation_actions)
+      this.dispatchEvent(new Event('clip-playing'))
     }
   }
 

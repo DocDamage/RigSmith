@@ -11,7 +11,7 @@ import {
 import { RigIdentityRegistry } from '../../rigging/RigIdentityRegistry.ts'
 import { split_rig_project } from '../WorkbenchRigProject.ts'
 import { type WorkbenchSession } from '../WorkbenchSession.ts'
-import { escape_html, render_shared_timeline, type WorkspaceController } from './WorkspaceController.ts'
+import { bind_control, escape_html, patch_workspace, render_shared_timeline, type WorkspaceController } from './WorkspaceController.ts'
 
 /** Studio & Test tab: playtest scenarios, multi-character studio and diagnostics. */
 export class StudioTestWorkspace implements WorkspaceController {
@@ -34,9 +34,9 @@ export class StudioTestWorkspace implements WorkspaceController {
     const mmInfo = this.session.editor.locomotionMode === 'motion-matching'
       ? ` | MM Clip: <code>${escape_html(playerActor?.lastMotionMatchClipId ?? 'none')}</code>`
       : ''
-    body.innerHTML = `
+    patch_workspace(body, `
       ${timelineHtml}
-      <div class="m2m-wb-card">
+      <div class="m2m-wb-card" data-wb-section="1">
         <strong>Standalone Test Mode (60 Hz)</strong>
         <div>Contacts: <strong>${this.session.project.contactTracks.length}</strong> | Actors: <strong>${studioChars.length}</strong>${mmInfo}</div>
         <div class="m2m-wb-row">
@@ -69,27 +69,27 @@ export class StudioTestWorkspace implements WorkspaceController {
           <label><input type="checkbox" id="wb-show-3d-diag" ${this.session.showDiagnostics3D ? 'checked' : ''} /> 3D Overlays</label>
         </div>
       </div>
-      <div class="m2m-wb-card">
-        <strong>Multi-Character Scene Studio (#8)</strong>
+      <div class="m2m-wb-card" data-wb-section="2">
+        <strong>Multi-Character Scene Studio</strong>
         <div class="m2m-wb-row">
           <button type="button" class="m2m-wb-btn" id="wb-studio-paired">Trigger Paired Grab</button>
           <button type="button" class="m2m-wb-btn" id="wb-studio-proportions">Evaluate Proportions</button>
         </div>
       </div>
-      <div class="m2m-wb-log">${escape_html(actorLines ? `${this.session.lastLog}\n${actorLines}` : this.session.lastLog)}</div>
-    `
+      ${actorLines ? `<pre class="m2m-wb-actor-state">${escape_html(actorLines)}</pre>` : ''}
+    `)
     this.bind_test_actions()
   }
 
   private bind_test_actions (): void {
-    this.body?.querySelector<HTMLSelectElement>('#wb-locomotion-mode')?.addEventListener('change', (e) => {
+    bind_control(this.body?.querySelector<HTMLSelectElement>('#wb-locomotion-mode'), 'change', (e) => {
       this.session.editor.locomotionMode = (e.target as HTMLSelectElement).value as 'clip' | 'motion-matching'
       if (this.session.editor.locomotionMode === 'motion-matching') {
         const meshes = this.session.editor.meshes
         const profile = this.session.project.rigProfiles[0]
         if (meshes.length > 0 && profile !== undefined && this.session.editor.motionMatching.get_database().frames.length === 0) {
           this.session.editor.motionMatching.build_database({
-            clips: this.session.get_editor_clips(),
+            clips: this.session.available_clips(),
             skeleton: this.session.editor.skeleton,
             registry: this.session.editor.registry,
             restPose: PoseAdapter.capture_rest_pose(this.session.editor.skeleton, this.session.editor.registry),
@@ -103,7 +103,7 @@ export class StudioTestWorkspace implements WorkspaceController {
       }
       this.session.log(`Locomotion mode set to "${this.session.editor.locomotionMode}".`)
     })
-    this.body?.querySelector('#wb-test-move-turn')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-test-move-turn'), 'click', () => {
       if (!this.session.testModeActive) this.launch_test_scenario()
       this.session.playtest.submit_player_input({
         actorId: 'actor_player',
@@ -118,10 +118,10 @@ export class StudioTestWorkspace implements WorkspaceController {
       const p = this.session.runtime.get_actor('actor_player')
       this.session.log(`Moved tick ${summary.tick} (${this.session.editor.locomotionMode}${p?.lastMotionMatchClipId ? ` -> ${p.lastMotionMatchClipId}` : ''}).`)
     })
-    this.body?.querySelector('#wb-start-test')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-start-test'), 'click', () => {
       this.launch_test_scenario()
     })
-    this.body?.querySelector('#wb-step-test')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-step-test'), 'click', () => {
       const summary = this.session.playtest.step_once()
       if (summary.combatEvents.length > 0) {
         this.session.hitboxDebugger.record_events(summary.tick, summary.simulationTime, summary.combatEvents)
@@ -129,11 +129,11 @@ export class StudioTestWorkspace implements WorkspaceController {
       this.session.update_3d_diagnostics()
       this.session.log(`Stepped tick ${summary.tick} (${summary.combatEvents.length} combat event(s)).`)
     })
-    this.body?.querySelector('#wb-pause-test')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-pause-test'), 'click', () => {
       this.session.runtime.clock.paused = !this.session.runtime.clock.paused
       this.session.render()
     })
-    this.body?.querySelector('#wb-trigger-attack')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-trigger-attack'), 'click', () => {
       const actionId = this.session.project.combatProfiles[0]?.defaultActionId ?? 'act_slash_1'
       this.session.playtest.submit_player_input({
         actorId: 'actor_player',
@@ -145,7 +145,7 @@ export class StudioTestWorkspace implements WorkspaceController {
       })
       this.session.render()
     })
-    this.body?.querySelector('#wb-trigger-parry')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-trigger-parry'), 'click', () => {
       this.session.playtest.submit_player_input({
         actorId: 'actor_player',
         moveInput: [0, 0],
@@ -156,15 +156,15 @@ export class StudioTestWorkspace implements WorkspaceController {
       })
       this.session.render()
     })
-    this.body?.querySelector<HTMLSelectElement>('#wb-target-behavior')?.addEventListener('change', (e) => {
+    bind_control(this.body?.querySelector<HTMLSelectElement>('#wb-target-behavior'), 'change', (e) => {
       const behavior = (e.target as HTMLSelectElement).value as TargetBehaviorType
       this.session.playtest.set_target_behavior('actor_target', behavior, [this.session.project.combatProfiles[0]?.defaultActionId ?? 'act_slash_1'])
     })
-    this.body?.querySelector('#wb-record-toggle')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-record-toggle'), 'click', () => {
       this.session.playtest.start_recording()
       this.session.log('Recording playtest inputs...')
     })
-    this.body?.querySelector('#wb-replay-run')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-replay-run'), 'click', () => {
       try {
         const frames: ReplayInputFrame[] = this.session.playtest.stop_recording()
         this.session.playtest.start_replay(frames)
@@ -173,17 +173,17 @@ export class StudioTestWorkspace implements WorkspaceController {
         this.session.log(err instanceof Error ? err.message : String(err))
       }
     })
-    this.body?.querySelector<HTMLInputElement>('#wb-show-3d-diag')?.addEventListener('change', (e) => {
+    bind_control(this.body?.querySelector<HTMLInputElement>('#wb-show-3d-diag'), 'change', (e) => {
       this.session.showDiagnostics3D = (e.target as HTMLInputElement).checked
       this.session.overlayPool.group.visible = this.session.showDiagnostics3D
     })
-    this.body?.querySelector('#wb-studio-paired')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-studio-paired'), 'click', () => {
       if (!this.session.testModeActive) this.launch_test_scenario()
       const ok = this.session.studio.trigger_paired_interaction('pair_default_clash', this.session.playtest)
       this.session.update_3d_diagnostics()
       this.session.log(ok ? 'Triggered synchronized paired interaction between Player and Target.' : 'Launch Test Arena first to trigger paired interaction.')
     })
-    this.body?.querySelector('#wb-studio-proportions')?.addEventListener('click', () => {
+    bind_control(this.body?.querySelector('#wb-studio-proportions'), 'click', () => {
       if (this.session.studio.list_characters().length < 2) this.launch_test_scenario()
       const rep = this.session.studio.evaluate_proportion_interaction('actor_player', 'actor_target')
       this.session.log(rep !== null ? rep.notes : 'Need 2 studio characters to evaluate proportions.')
@@ -205,7 +205,7 @@ export class StudioTestWorkspace implements WorkspaceController {
     const profile = this.session.project.rigProfiles[0]
     const combat = this.session.project.combatProfiles[0]
     const sec = this.session.project.secondaryMotionProfiles[0]
-    const clips = this.session.get_editor_clips()
+    const clips = this.session.available_clips()
     const defaultClipId = this.session.get_editor_clip_id() ?? Array.from(clips.keys())[0] ?? 'idle'
 
     const targetEditor = Array.from(this.session.editors.values()).find((editor) =>
@@ -219,7 +219,7 @@ export class StudioTestWorkspace implements WorkspaceController {
     const targetCombat = targetProject.combatProfiles[0]
     const targetSecondary = targetProject.secondaryMotionProfiles[0]
     const targetEquipment = targetEditor?.equipment ?? this.session.editor.equipment
-    const targetClips = targetEditor === undefined ? clips : this.session.get_editor_clips(targetEditor)
+    const targetClips = targetEditor === undefined ? clips : this.session.available_clips(targetEditor)
     const targetClipId = targetEditor === undefined ? defaultClipId : targetClips.keys().next().value ?? 'idle'
 
     const scenario: TestScenario = {

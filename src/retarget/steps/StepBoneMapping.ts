@@ -20,6 +20,7 @@ export class StepBoneMapping extends EventTarget {
   private source_bone_count: HTMLSpanElement | null = null
   private target_bone_count: HTMLSpanElement | null = null
   private auto_bone_map_match_display: HTMLSpanElement | null = null
+  private selected_source: string | null = null
 
   // Bone mapping: target bone name (uploaded mesh) -> source bone name (Mesh2Motion skeleton)
   // private bone_mapping = new Map<string, string>()
@@ -75,12 +76,16 @@ export class StepBoneMapping extends EventTarget {
       this.target_bones_filter?.addEventListener('input', () => {
         this.update_target_bones_list()
       })
+      document.querySelector<HTMLInputElement>('#retarget-show-matches')?.addEventListener('change', (event) => {
+        this.target_bones_list?.classList.toggle('show-matches', (event.target as HTMLInputElement).checked)
+      })
 
       this.has_added_event_listeners = true
     }
   }
 
   public source_armature_updated (): void {
+    this.selected_source = null
     this.update_source_bones_list()
     this.update_auto_map_button_visibility()
   }
@@ -93,7 +98,7 @@ export class StepBoneMapping extends EventTarget {
 
   public has_source_skeleton (): boolean {
     // if the source armature is an empty Group, we consider it as not having a skeleton
-    if (AnimationRetargetService.getInstance().get_source_armature()?.children.length === 0) {
+    if ((AnimationRetargetService.getInstance().get_source_armature()?.children.length ?? 0) === 0) {
       return false
     }
 
@@ -102,7 +107,7 @@ export class StepBoneMapping extends EventTarget {
 
   public has_target_skeleton (): boolean {
     // if the target armature has no children, we consider it as not having a skeleton
-    if (AnimationRetargetService.getInstance().get_target_armature()?.children.length === 0) {
+    if ((AnimationRetargetService.getInstance().get_target_armature()?.children.length ?? 0) === 0) {
       return false
     }
 
@@ -194,13 +199,21 @@ export class StepBoneMapping extends EventTarget {
     }
 
     filtered_source_bone_names.forEach((name) => {
-      const bone_item = document.createElement('div')
+      const bone_item = document.createElement('button')
+      bone_item.type = 'button'
       bone_item.textContent = name
       bone_item.className = 'bone-item bone-item-source'
 
       // Make the bone draggable (source bones from Mesh2Motion skeleton)
       bone_item.draggable = true
       bone_item.dataset.boneName = name
+      bone_item.setAttribute('aria-pressed', String(this.selected_source === name))
+      bone_item.addEventListener('click', () => {
+        this.selected_source = this.selected_source === name ? null : name
+        for (const control of this.source_bones_list?.querySelectorAll<HTMLElement>('[data-bone-name]') ?? []) {
+          control.setAttribute('aria-pressed', String(control.dataset.boneName === this.selected_source))
+        }
+      })
 
       // Add drag event listeners
       bone_item.addEventListener('dragstart', this.handle_drag_start.bind(this))
@@ -244,16 +257,32 @@ export class StepBoneMapping extends EventTarget {
       bone_item.dataset.targetBoneName = name
 
       const mapped_source_bone = bone_mappings.get(name)
+      bone_item.classList.toggle('mapped-joint', mapped_source_bone !== undefined)
+      const assign_button = document.createElement('button')
+      assign_button.type = 'button'
+      assign_button.className = 'map-target-joint'
+      assign_button.textContent = name
+      assign_button.setAttribute('aria-label', mapped_source_bone === undefined ? `Map ${name}` : `Map ${name}, currently ${mapped_source_bone}`)
+      assign_button.addEventListener('click', () => {
+        if (this.selected_source === null) {
+          const status = document.querySelector('#retarget-mapping-status')
+          if (status !== null) status.textContent = 'Choose a source joint first.'
+          return
+        }
+        this.set_manual_mapping(name, this.selected_source)
+        const rows = Array.from(this.target_bones_list?.querySelectorAll<HTMLElement>('[data-target-bone-name]') ?? [])
+          .filter((row) => row.getClientRects().length > 0)
+        const next = (rows.find((row) => row.dataset.targetBoneName === name) ?? rows[0])?.querySelector('button')
+        if (next !== undefined && next !== null) next.focus()
+        else document.querySelector<HTMLElement>('#retarget-show-matches')?.focus()
+      })
       if (mapped_source_bone !== undefined) {
         const source_name_span = document.createElement('span')
         source_name_span.textContent = mapped_source_bone
         source_name_span.className = 'mapping-source-name'
 
-        const target_name_span = document.createElement('span')
-        target_name_span.textContent = name
-
         bone_item.appendChild(source_name_span)
-        bone_item.appendChild(target_name_span)
+        bone_item.appendChild(assign_button)
 
         const remove_button = document.createElement('button')
         remove_button.textContent = '✕'
@@ -265,7 +294,7 @@ export class StepBoneMapping extends EventTarget {
         })
         bone_item.appendChild(remove_button)
       } else {
-        bone_item.textContent = name
+        bone_item.appendChild(assign_button)
       }
 
       bone_item.addEventListener('dragover', this.handle_drag_over.bind(this))
@@ -319,23 +348,19 @@ export class StepBoneMapping extends EventTarget {
       const target_bone_name = target.dataset.targetBoneName
 
       if (source_bone_name !== '' && target_bone_name !== undefined) {
-        // Manual drag/drop means we are using custom mappings, not an auto-map preset.
-        AnimationRetargetService.getInstance().set_target_mapping_type(TargetBoneMappingType.Custom)
-
-        // Update the mapping
-        // this.bone_mapping.set(target_bone_name, source_bone_name)
-        AnimationRetargetService.getInstance().get_bone_mappings().set(target_bone_name, source_bone_name)
-
-        console.log(`Mapped: ${target_bone_name} <- ${source_bone_name}`)
-
-        // Update the UI to show the mapping
-        this.update_target_bones_list()
-        this.update_clear_button_visibility()
-
-        // Dispatch event to notify about mapping state change
-        this.dispatchEvent(new CustomEvent('bone-mappings-changed'))
+        this.set_manual_mapping(target_bone_name, source_bone_name)
       }
     }
+  }
+
+  private set_manual_mapping (target: string, source: string): void {
+    const service = AnimationRetargetService.getInstance()
+    service.set_target_mapping_type(TargetBoneMappingType.Custom)
+    service.get_bone_mappings().set(target, source)
+    this.update_target_bones_list()
+    this.update_clear_button_visibility()
+    this.update_bone_match_type_display()
+    this.dispatchEvent(new CustomEvent('bone-mappings-changed'))
   }
 
   // Check if there are any bone mappings
@@ -408,8 +433,6 @@ export class StepBoneMapping extends EventTarget {
 
   // Auto-map bones using string matching
   public auto_map_bones (): void {
-    this.clear_all_bone_mappings() // Clear existing mappings first
-
     // Check if we have both source and target skeletons
     if (!this.has_both_skeletons()) {
       console.warn('Cannot auto-map: both source and target skeletons are required')
@@ -419,20 +442,22 @@ export class StepBoneMapping extends EventTarget {
     const retarget_service: AnimationRetargetService = AnimationRetargetService.getInstance()
 
     // see if target bones follow a known template
-    retarget_service.set_target_mapping_type(BoneAutoMapper.detect_mapping_type(
+    const mapping_type = BoneAutoMapper.detect_mapping_type(
       this.get_source_bone_names(),
       this.get_target_bone_names()
-    ))
+    )
 
     // Use BoneAutoMapper to generate mappings
     const auto_mappings = BoneAutoMapper.auto_map_bones(
       retarget_service.get_source_armature(),
       retarget_service.get_target_armature(),
-      retarget_service.get_target_mapping_type()
+      mapping_type
     )
 
     // Apply the auto-generated mappings
-    retarget_service.set_bone_mappings(auto_mappings)
+    const existing = retarget_service.get_bone_mappings()
+    retarget_service.set_target_mapping_type(existing.size > 0 ? TargetBoneMappingType.Custom : mapping_type)
+    retarget_service.set_bone_mappings(new Map([...auto_mappings, ...existing]))
     console.log(`Auto-mapped ${auto_mappings.size} bones:`, auto_mappings)
 
     // Update UI

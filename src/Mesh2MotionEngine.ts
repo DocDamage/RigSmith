@@ -45,6 +45,7 @@ import { PlatformManager } from './lib/PlatformManager.ts'
 import { NetworkStatusManager } from './lib/NetworkStatusManager.ts'
 import { ProModeManager } from './lib/ProModeManager.ts'
 import { WorkbenchLauncher } from './lib/workbench/WorkbenchLauncher.ts'
+import { WorkbenchViewport } from './lib/workbench/WorkbenchViewport.ts'
 import { type HandSkeletonType } from './lib/enums/SkeletonType.ts'
 import { HistoryManager } from './lib/history/HistoryManager.ts'
 import { EditorHistory } from './lib/history/EditorHistory.ts'
@@ -180,15 +181,22 @@ export class Mesh2MotionEngine {
       get_active_skinned_meshes: () => this.active_skinned_meshes(),
       get_active_clips: () => this.animations_listing_step.get_loaded_clips_map(),
       get_current_clip_id: () => this.animations_listing_step.get_current_playing_id(),
+      play_clip: (clipId) => this.animations_listing_step.play_animation(clipId),
+      pause_clip: () => this.animations_listing_step.get_animation_player().pause(),
+      history: this.history,
+      viewport: new WorkbenchViewport(() => this.scene, this.transform_controls, this.renderer.domElement),
       get_skeleton_type: () => this.load_skeleton_step.skeleton_type(),
       get_attached_props: () => this.animations_listing_step.get_attached_props(),
       export_baked_clip: async (clip, format, name, meshes = this.active_skinned_meshes()) => {
         await this.export_service.export_baked_clip(clip, format, name, meshes)
       },
-      build_character_glb_bytes: (clips, meshes) => this.export_service.build_character_glb_bytes(clips, meshes)
+      build_character_glb_bytes: (clips, meshes, preserveKeys) => this.export_service.build_character_glb_bytes(clips, meshes, preserveKeys)
     })
     this.editor_history = new EditorHistory(this)
     this.workbench.mount()
+    this.animations_listing_step.addEventListener('clip-playing', () => {
+      this.workbench.get()?.host_clip_changed()
+    })
     this.process_step_changed(ProcessStep.LoadModel)
     this.viewport.start((delta_time) => {
       if (this.process_step === ProcessStep.AnimationsListing) {
@@ -202,6 +210,12 @@ export class Mesh2MotionEngine {
     })
     this.inject_build_version()
     this.setup_tooltips()
+    ProModeManager.getInstance().set_switch_blocker(() => (
+      this.is_transform_controls_dragging || this.is_mesh_drag_mode_dragging ||
+      this.mixamo_marker_overlay?.is_dragging() === true || this.weight_paint_source !== null
+        ? 'Finish the current viewport edit before switching modes.'
+        : null
+    ))
     ProModeManager.getInstance().addEventListener('pro-mode-changed', () => {
       this.sync_pro_mode_step_state()
     })
@@ -356,9 +370,6 @@ export class Mesh2MotionEngine {
 
     if (this.process_step === ProcessStep.LoadSkeleton) {
       this.load_skeleton_step.sync_preview_skeleton_visibility()
-      if (!is_pro && this.load_skeleton_step.skeleton_type() === SkeletonType.None) {
-        this.load_skeleton_step.select_skeleton_type_in_ui(SkeletonType.Human)
-      }
       if (this.is_model_gizmo_active) {
         this.transform_controls.enabled = is_pro
       }
@@ -375,12 +386,10 @@ export class Mesh2MotionEngine {
         this.transform_controls.detach()
         this.transform_controls.enabled = false
       } else {
-        if (this.mixamo_marker_overlay.is_visible()) {
-          this.mixamo_marker_overlay.apply_to_skeleton(this.edit_skeleton_step.skeleton())
-          this.regenerate_skeleton_helper(this.edit_skeleton_step.skeleton())
-        }
         this.mixamo_marker_overlay.set_visible(false)
         this.update_edit_bone_interaction_mode()
+        const selected = this.edit_skeleton_step.get_currently_selected_bone()
+        if (selected !== null && this.transform_controls.enabled) this.transform_controls.attach(selected)
       }
       this.sync_skeleton_helper_joint_visibility()
     }
@@ -428,7 +437,7 @@ export class Mesh2MotionEngine {
   }
 
   public handle_transform_controls_moving (): void {
-    if (this.is_model_gizmo_active) { return }
+    if (this.process_step !== ProcessStep.EditSkeleton || this.is_model_gizmo_active) { return }
 
     const selected_bone: Bone = this.transform_controls.object as Bone
 
@@ -644,6 +653,10 @@ export class Mesh2MotionEngine {
 
   public process_step_changed (step: ProcessStep): ProcessStep {
     return this.workflow.change(step)
+  }
+
+  public prepare_character (): void {
+    this.workflow.prepare_character()
   }
 
   public activate_custom_rigged_meshes (meshes: THREE.SkinnedMesh[], type: SkeletonType, scale: number): void {

@@ -6,6 +6,7 @@ import { chromium, type Locator, type Page } from 'playwright-core'
 import { createServer, type InlineConfig, type ViteDevServer } from 'vite'
 import { describe, expect, it } from 'vitest'
 import { AssetValidator } from '../lib/asset-validation/AssetValidator.ts'
+import { ProjectArchive } from '../lib/project/ProjectArchive.ts'
 import { BROWSER_ENV_OVERRIDE, BROWSER_REQUIRED, E2E_BROWSER, WEBGL_LAUNCH_ARGS } from './e2e-browser.ts'
 
 /*
@@ -71,6 +72,169 @@ async function saved_knee_position (page: Page): Promise<number[] | null> {
 }
 
 describe('Auto-Rigger to export, end to end', () => {
+  it.runIf(E2E_BROWSER !== null || BROWSER_REQUIRED)('keeps Workbench edits through mode switches, jobs, tab navigation and project recovery', async () => {
+    if (E2E_BROWSER === null) throw new Error(`Set ${BROWSER_ENV_OVERRIDE} to a Chromium-family browser.`)
+    const { server, base_url } = await start_dev_server()
+    const browser = await chromium.launch({ executablePath: E2E_BROWSER, headless: true, args: WEBGL_LAUNCH_ARGS })
+    try {
+      const page = await browser.newPage({ acceptDownloads: true, viewport: { width: 1280, height: 800 } })
+      page.setDefaultTimeout(STEP_TIMEOUT_MS)
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(error.message))
+      await page.goto(`${base_url}/quick-start.html`)
+      const mode = page.getByRole('switch', { name: 'Pro Mode' })
+      await mode.focus()
+      await page.keyboard.press('Space')
+      expect(await mode.isChecked()).toBe(true)
+      await page.getByRole('link', { name: 'Open attack setup' }).click()
+      const tab = page.getByRole('tab', { name: 'Combat' })
+      await tab.waitFor()
+      expect(await tab.getAttribute('aria-selected')).toBe('true')
+      expect(await mode.isChecked()).toBe(true)
+      await page.locator('#wb-active-clip').waitFor()
+      await click_when_visible(page, '#wb-example-sword')
+      await expect.poll(() => page.locator('#wb-latest-status').textContent(), { timeout: STEP_TIMEOUT_MS }).toContain('Attached')
+      await page.getByRole('button', { name: 'Move Grip', exact: true }).click()
+      await page.getByRole('button', { name: 'Done Editing in Viewport' }).waitFor()
+      await page.keyboard.press('Escape')
+      expect(await page.getByRole('button', { name: 'Move Grip', exact: true })
+        .evaluate((button) => document.activeElement === button)).toBe(true)
+      await click_when_visible(page, '#wb-prepare-weapon')
+      await expect.poll(() => page.locator('#wb-latest-status').textContent(), { timeout: STEP_TIMEOUT_MS }).toContain('Inspected')
+      const grip = page.getByRole('spinbutton', { name: 'Grip X (m)' })
+      await grip.fill('0.24')
+      await grip.press('Home')
+      const sameGrip = await grip.elementHandle()
+      await page.locator('#wb-fit-colliders').evaluate((button: HTMLButtonElement) => button.click())
+      await expect.poll(() => page.locator('#wb-latest-status').textContent(), { timeout: STEP_TIMEOUT_MS }).toMatch(/Fitted|failed/i)
+      expect(await sameGrip?.evaluate((input) => document.activeElement === input && input.isConnected)).toBe(true)
+      expect(await grip.inputValue()).toBe('0.24')
+      await grip.press('End')
+      await grip.press('7')
+      expect(await grip.inputValue()).toBe('0.247')
+      const combat = page.locator('#wb-panel-combat')
+      const scroll = await combat.evaluate((panel) => {
+        panel.scrollTop = (panel.scrollHeight - panel.clientHeight) * 0.6
+        return panel.scrollTop
+      })
+      expect(scroll).toBeGreaterThan(0)
+      await tab.focus()
+      await page.keyboard.press('ArrowRight')
+      expect(await page.getByRole('tab', { name: 'Studio & Test' }).getAttribute('aria-selected')).toBe('true')
+      await page.keyboard.press('ArrowLeft')
+      expect(await tab.getAttribute('aria-selected')).toBe('true')
+      expect(await combat.evaluate((panel) => panel.scrollTop)).toBe(scroll)
+      expect(await grip.inputValue()).toBe('0.247')
+
+      await mode.focus()
+      await page.keyboard.press('Space')
+      expect(await mode.isChecked()).toBe(false)
+      expect(await grip.isVisible()).toBe(false)
+      await click_when_visible(page, '#wb-confirm-weapon')
+      expect(await page.locator('#wb-panel-combat').textContent()).toContain('Custom weapon anchors are active')
+      await click_when_visible(page, '#wb-cg-add-combo')
+      await page.getByRole('tab', { name: 'Animation', exact: true }).click()
+      await click_when_visible(page, '#wb-add-add-layer')
+      expect(await page.locator('#wb-panel-editor').textContent()).toContain('Additive Polish')
+      const firstClip = await page.locator('#wb-active-clip').inputValue()
+      await page.locator('#animations-items .anim-item:not(.is-playing)').first()
+        .getByRole('button', { name: /^Play / }).click()
+      await expect.poll(() => page.locator('#wb-active-clip').inputValue()).not.toBe(firstClip)
+      await click_when_visible(page, '#wb-add-upper-layer')
+      await expect.poll(() => page.locator('#wb-save-status').textContent(), { timeout: STEP_TIMEOUT_MS }).toBe('Saved in this browser')
+      await page.getByRole('button', { name: 'Actions', exact: true }).click()
+      await page.getByRole('searchbox', { name: 'Find an action' }).fill('plant feet')
+      expect(await page.getByRole('button', { name: 'Find Foot Plants', exact: true }).count()).toBe(1)
+      await page.keyboard.press('Escape')
+      await expect.poll(() => page.getByRole('button', { name: 'Actions', exact: true })
+        .evaluate((button) => document.activeElement === button)).toBe(true)
+      const actions = page.getByRole('dialog', { name: 'Workbench actions' })
+      await page.locator('#wb-action-dialog').waitFor({ state: 'detached' })
+      await page.getByRole('button', { name: 'Actions', exact: true }).press('Control+k')
+      await actions.waitFor({ timeout: 10_000 })
+      await actions.getByText('Keyboard shortcuts', { exact: true }).click()
+      await actions.getByLabel('Open Actions').selectOption('x')
+      await page.keyboard.press('Escape')
+      await page.locator('#wb-action-dialog').waitFor({ state: 'detached' })
+      await page.getByRole('button', { name: 'Actions', exact: true }).focus()
+      await page.keyboard.press('Control+Shift+x')
+      await actions.waitFor()
+      await page.keyboard.press('Escape')
+
+      await page.getByRole('link', { name: 'Quick Start', exact: true }).click()
+      await page.getByRole('link', { name: 'RigSmith Project', exact: true }).first().click()
+      await expect.poll(() => page.locator('#wb-latest-status').textContent(), { timeout: STEP_TIMEOUT_MS }).toContain('Restored')
+      expect(await page.locator('#wb-panel-editor').textContent()).toContain('Upper-Body Override')
+      await page.locator('#wb-active-clip').selectOption(firstClip)
+      expect(await page.locator('#wb-panel-editor').textContent()).toContain('Additive Polish')
+      expect(await mode.isChecked()).toBe(false)
+      await page.getByRole('tab', { name: 'Save & Export' }).click()
+      const exportAnimation = async () => {
+        const [file] = await Promise.all([
+          page.waitForEvent('download'),
+          page.getByRole('button', { name: 'Check and Download' }).click().then(async () => {
+            await expect.poll(() => page.locator('#wb-latest-status').textContent(), { timeout: 10_000 })
+              .toContain('Validated and exported GLB')
+          })
+        ])
+        const bytes = new Uint8Array(await readFile(await file.path()))
+        const validation = await AssetValidator.validate_glb_bytes(bytes)
+        expect(validation.numErrors).toBe(0)
+        const asset = (await new WebIO().readBinary(bytes)).getRoot()
+        return {
+          joints: asset.listSkins().map((skin) => skin.listJoints().map((joint) => joint.getName())),
+          tracks: asset.listAnimations().map((animation) => animation.listChannels().map((channel) =>
+            [channel.getTargetNode()?.getName(), channel.getTargetPath(), channel.getSampler()?.getInput()?.getCount()]))
+        }
+      }
+      const basicExport = await exportAnimation()
+      await mode.focus()
+      await page.keyboard.press('Space')
+      expect(await exportAnimation()).toEqual(basicExport)
+      await page.getByRole('tab', { name: 'Combat' }).click()
+      expect(await grip.inputValue()).toBe('0.247')
+      await page.getByRole('tab', { name: 'Save & Export' }).click()
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByRole('button', { name: 'Save Project ZIP' }).click()
+      ])
+      const zipPath = await download.path()
+      const exported = await ProjectArchive.unpack(new Uint8Array(await readFile(zipPath)))
+      expect(exported.project.combatGraphs?.[0].nodes.length).toBeGreaterThan(2)
+      expect(exported.project.attachments.find((anchor) => anchor.anchorId === 'anc_main_grip')?.localTransform.position[0]).toBe(0.247)
+      expect(exported.project.animationStacks?.some((stack) => stack.layers.some((layer) => layer.label === 'Additive Polish'))).toBe(true)
+      expect(exported.project.animationStacks?.some((stack) => stack.layers.some((layer) => layer.label === 'Upper-Body Override'))).toBe(true)
+
+      await page.locator('#wb-load-project-input').setInputFiles(zipPath)
+      const conflict = page.getByRole('dialog', { name: 'Choose a project version' })
+      await conflict.waitFor()
+      await conflict.getByRole('button', { name: 'Open ZIP as a separate copy' }).click()
+      await expect.poll(() => page.locator('#wb-latest-status').textContent(), { timeout: STEP_TIMEOUT_MS }).toContain('from Project ZIP')
+      await page.locator('#wb-export-preset').selectOption('standalone-player')
+      await page.getByRole('button', { name: 'Test Export Here' }).click()
+      const player = page.frameLocator('iframe[title="Exported RigSmith player"]')
+      await player.locator('#stage canvas').waitFor({ timeout: STEP_TIMEOUT_MS })
+      await expect.poll(() => player.locator('#status').textContent(), { timeout: STEP_TIMEOUT_MS }).toContain('Running RigSmith')
+      await page.getByRole('button', { name: 'Close Preview' }).click()
+      await page.getByLabel('Recipe', { exact: true }).selectOption('Validate Export Batch')
+      await page.getByRole('button', { name: 'Preview Batch' }).click()
+      await expect.poll(() => page.locator('#wb-latest-status').textContent(), { timeout: STEP_TIMEOUT_MS }).toContain('Batch preview ready')
+      await mode.focus()
+      await page.keyboard.press('Space')
+      expect(await mode.isChecked()).toBe(false)
+      expect(await page.getByRole('region', { name: 'Batch results' }).isVisible()).toBe(true)
+      await page.setViewportSize({ width: 640, height: 480 })
+      await mode.focus()
+      const modeBox = await mode.locator('..').boundingBox()
+      expect(modeBox !== null && modeBox.x + modeBox.width <= 640).toBe(true)
+      expect(await page.getByRole('tab', { name: 'Save & Export' }).isVisible()).toBe(true)
+      expect(errors).toEqual([])
+    } finally {
+      await browser.close()
+      await server.close()
+    }
+  }, 240_000)
+
   it.runIf(E2E_BROWSER !== null || BROWSER_REQUIRED)('rigs an uploaded model, opens it in the Studio, and downloads a valid animated GLB', async () => {
     if (E2E_BROWSER === null) {
       throw new Error(`No Chromium-family browser found. Install Chrome, Chromium, or Edge, or set ${BROWSER_ENV_OVERRIDE}.`)
@@ -93,7 +257,7 @@ describe('Auto-Rigger to export, end to end', () => {
       await page.locator('#model-upload').setInputFiles(MODEL_FILE)
 
       // Place a marker, use keyboard undo and redo, and resume the saved edit after reloading.
-      await click_when_visible(page, '#load-skeleton-button')
+      await click_when_visible(page, '#mx-prepare-character')
       const knee = page.getByRole('button', { name: 'Move Knee L marker' })
       await knee.waitFor({ state: 'visible' })
       const start = await marker_position(knee)
@@ -122,7 +286,19 @@ describe('Auto-Rigger to export, end to end', () => {
       await knee.waitFor({ state: 'visible' })
       await expect.poll(async () => marker_distance(await marker_position(knee), moved)).toBeLessThan(2)
 
+      const mode = page.getByRole('switch', { name: 'Pro Mode' })
+      await mode.focus()
+      await page.keyboard.press('Space')
+      const jointEditorMode = page.locator('#mx-pro-skeleton-panel .mx-step-pro-checkbox')
+      expect(await jointEditorMode.isChecked()).toBe(true)
+      await jointEditorMode.focus()
+      await page.keyboard.press('Space')
+      expect(await mode.isChecked()).toBe(false)
+      expect(await mode.evaluate((control) => document.activeElement === control)).toBe(true)
+
       await click_when_visible(page, '#mx-marker-next')
+      await expect.poll(() => page.locator('#mx-setup-result').textContent(), { timeout: STEP_TIMEOUT_MS }).toMatch(/Ready for motion review|Rig needs review/)
+      expect(await page.locator('#mx-reference-motion option').count()).toBeGreaterThanOrEqual(4)
 
       // 5. Hand the rigged character over to the Studio
       await click_when_visible(page, '.mx-finish-to-studio-btn:not(.mx-finish-studio-secondary)')
@@ -158,6 +334,22 @@ describe('Auto-Rigger to export, end to end', () => {
       expect(root.listMeshes().length).toBeGreaterThan(0)
       expect(root.listAnimations().length).toBeGreaterThan(0)
       expect(root.listAnimations()[0].listChannels().length).toBeGreaterThan(0)
+
+      await page.goto(`${base_url}/retarget/index.html`)
+      await page.getByLabel('Source skeleton', { exact: true }).selectOption('fox')
+      await page.locator('#upload-file').setInputFiles({
+        name: 'rigged-human.glb', mimeType: 'model/gltf-binary', buffer: Buffer.from(glb)
+      })
+      await page.getByRole('button', { name: 'Suggest Joint Matches' }).waitFor()
+      const sourceJoint = page.locator('#source-bones-list button').first()
+      await sourceJoint.press('Space')
+      const sourceName = await sourceJoint.textContent()
+      await page.locator('#target-bones-list .map-target-joint').first().press('Space')
+      await expect.poll(() => page.locator('#retarget-mapping-status').textContent(), { timeout: STEP_TIMEOUT_MS })
+        .toContain('1 target joints mapped')
+      const retargetMode = page.getByRole('switch', { name: 'Pro Mode' })
+      await retargetMode.press('Space')
+      expect(await page.locator('#target-bones-list .mapped-joint .mapping-source-name').first().textContent()).toBe(sourceName)
 
       expect(worker_urls.some((url) => url.includes('skin-weights.worker'))).toBe(true)
       expect(page_errors).toEqual([])

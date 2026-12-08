@@ -54,6 +54,7 @@ export interface AnimationLayerDefinition {
   loopMode: LayerLoopMode
   boneMask: BoneMaskFilter
   keyframes: LayerKeyframeEntry[]
+  activeTimeRange?: [number, number]
 }
 
 export interface AnimationLayerStackData {
@@ -244,7 +245,8 @@ export class NonDestructiveAnimationStack {
       timeScale: layer.timeScale ?? 1,
       loopMode: layer.loopMode ?? 'repeat',
       boneMask: layer.boneMask ?? { mode: 'all', boneIds: [] },
-      keyframes: layer.keyframes ? layer.keyframes.map((k) => ({ ...k, value: [...k.value] })) : []
+      keyframes: layer.keyframes ? layer.keyframes.map((k) => ({ ...k, value: [...k.value] })) : [],
+      activeTimeRange: layer.activeTimeRange === undefined ? undefined : [...layer.activeTimeRange]
     }
     this.data.layers.push(created)
     return created
@@ -444,6 +446,8 @@ export class NonDestructiveAnimationStack {
 
     for (const layer of this.data.layers) {
       if (!layer.enabled || layer.weight <= 1e-4) continue
+      if (layer.activeTimeRange !== undefined &&
+        (options.time < layer.activeTimeRange[0] || options.time > layer.activeTimeRange[1])) continue
 
       const srcClip = layer.sourceClipId !== null ? options.clips.get(layer.sourceClipId) : undefined
       const clipDuration = srcClip?.duration ?? this.compute_effective_duration(options.clips)

@@ -88,6 +88,13 @@ function clone_project (project: MotionProject): MotionProject {
   return JSON.parse(JSON.stringify(project)) as MotionProject
 }
 
+function contact_settings (stage?: AutomationRecipeStageConfig): { minDurationSeconds?: number } {
+  const duration = stage?.thresholds.minDurationSeconds
+  return typeof duration === 'number' && Number.isFinite(duration) && duration > 0
+    ? { minDurationSeconds: duration }
+    : {}
+}
+
 /**
  * A1 — Saved recipes, dependency-aware invalidation, isolated snapshot batch runner,
  * provenance tracking, reversible apply commits, and internal typed commands:
@@ -135,7 +142,12 @@ export class AutomationEngine {
   }
 
   public static compute_clip_hash (clip: AnimationClip): string {
-    const signature = `${clip.name}:${clip.duration.toFixed(5)}:${clip.tracks.map((t) => `${t.name}[${t.times.length}]`).join(',')}`
+    const trackHashes = clip.tracks.map((track) => {
+      const times = new Uint8Array(track.times.buffer, track.times.byteOffset, track.times.byteLength)
+      const values = new Uint8Array(track.values.buffer, track.values.byteOffset, track.values.byteLength)
+      return `${track.name}:${track.getInterpolation()}:${compute_content_hash(times)}:${compute_content_hash(values)}`
+    })
+    const signature = JSON.stringify([clip.name, clip.duration, trackHashes])
     return compute_content_hash(signature)
   }
 
@@ -189,6 +201,7 @@ export class AutomationEngine {
           restPose: context.restPose,
           profile: rigProfile,
           existingTracks: context.project.contactTracks,
+          settings: contact_settings(stageMap.get('contact-analysis')),
           sourceHash: sourceHashes[`clip:${clipId}`]
         })
         contactAnalyses.push(analysis)
@@ -218,7 +231,7 @@ export class AutomationEngine {
       proposalId: `prop_${Math.random().toString(36).slice(2, 9)}`,
       recipeId: recipe.recipeId,
       sourceHashes,
-      rigProfile,
+      rigProfile: stageMap.get('rig-mapping')?.enabled !== false ? rigProfile : undefined,
       contactAnalyses,
       colliderProposals,
       preflightValidation,
@@ -279,6 +292,7 @@ export class AutomationEngine {
           restPose: context.restPose,
           profile: rigProfile,
           existingTracks: context.project.contactTracks,
+          settings: contact_settings(stageMap.get('contact-analysis')),
           sourceHash: sourceHashes[`clip:${clipId}`]
         })
         const workerOut = await AutomationWorkerClient.analyze_contacts(workerInput, { signal, allowMainThreadFallback })
@@ -330,7 +344,7 @@ export class AutomationEngine {
       proposalId: `prop_${Math.random().toString(36).slice(2, 9)}`,
       recipeId: recipe.recipeId,
       sourceHashes,
-      rigProfile,
+      rigProfile: stageMap.get('rig-mapping')?.enabled !== false ? rigProfile : undefined,
       contactAnalyses,
       colliderProposals,
       preflightValidation,
@@ -357,6 +371,7 @@ export class AutomationEngine {
       applyRigProfile?: boolean
       applyContacts?: boolean
       applyColliders?: boolean
+      recordUndo?: boolean
     }
   ): { project: MotionProject, appliedCount: number, skippedStaleCount: number } {
     const currentSkelHash = AutomationEngine.compute_skeleton_hash(context.skeleton)
@@ -364,7 +379,6 @@ export class AutomationEngine {
       throw new Error('Stale automation proposal rejected: skeleton changed since analysis.')
     }
 
-    const previousProject = clone_project(context.project)
     const next = clone_project(context.project)
     let appliedCount = 0
     let skippedStaleCount = 0
@@ -383,7 +397,7 @@ export class AutomationEngine {
           ? `${currentSkelHash}:${AutomationEngine.compute_clip_hash(clip)}`
           : undefined
 
-        if (expectedHash !== undefined && proposal.sourceHashes[`clip:${summary.clipId}`] !== expectedHash) {
+        if (expectedHash === undefined || proposal.sourceHashes[`clip:${summary.clipId}`] !== expectedHash) {
           skippedStaleCount++
           continue
         }
@@ -433,11 +447,13 @@ export class AutomationEngine {
     }
 
     next.updatedAtIso = new Date().toISOString()
-    this.undoStack.push({
-      commitId: `commit_${Math.random().toString(36).slice(2, 9)}`,
-      label: `Apply recipe ${proposal.recipeId}`,
-      previousProject
-    })
+    if (options?.recordUndo !== false) {
+      this.undoStack.push({
+        commitId: `commit_${Math.random().toString(36).slice(2, 9)}`,
+        label: `Apply recipe ${proposal.recipeId}`,
+        previousProject: clone_project(context.project)
+      })
+    }
 
     return { project: next, appliedCount, skippedStaleCount }
   }
@@ -475,6 +491,7 @@ export class AutomationEngine {
     maxConcurrency?: number
     maxRetries?: number
     signal?: AbortSignal
+    useWorker?: boolean
     onProgress?: (completed: number, total: number, lastItem: AutomationJobItemResult) => void
   }): Promise<{ report: AutomationReport, updatedProject: MotionProject }> {
     const startedAtIso = new Date().toISOString()
@@ -506,6 +523,8 @@ export class AutomationEngine {
         }
 
         try {
+          const clip = options.context.clips.get(clipId)
+          if (clip === undefined) throw new Error('The animation is no longer available.')
           const itemRecipe: AutomationRecipe = {
             ...options.recipe,
             selectedClipIds: [clipId]
@@ -513,15 +532,21 @@ export class AutomationEngine {
           // Isolated pose buffer per item
           const isolatedContext: AutomationContext = {
             ...options.context,
+            clips: new Map([[clipId, clip]]),
             project: clone_project(snapshotProject),
             restPose: PoseAdapter.capture_rest_pose(options.context.skeleton, options.context.registry)
           }
-          const proposal = this.preview(isolatedContext, itemRecipe, options.signal)
+          const proposal = options.useWorker === true
+            ? await this.preview_async(isolatedContext, itemRecipe, options.signal, true)
+            : this.preview(isolatedContext, itemRecipe, options.signal)
           const applied = this.apply(isolatedContext, proposal, {
             applyRigProfile: true,
             applyContacts: true,
-            applyColliders: false
+            applyColliders: false,
+            recordUndo: false
           })
+          const issues = proposal.preflightValidation?.issues.filter((issue) => issue.severity === 'error') ?? []
+          if (issues.length > 0) throw new Error(issues.map((issue) => issue.message).join(' '))
           // Commit verified isolated contact tracks back to the batch snapshot
           for (const tr of applied.project.contactTracks) {
             if (tr.clipId === clipId) {
@@ -543,7 +568,8 @@ export class AutomationEngine {
               {
                 stageId: 'contact-analysis',
                 status: 'succeeded',
-                warnings: proposal.warnings,
+                warnings: [...proposal.warnings, ...(proposal.preflightValidation?.issues
+                  .filter((issue) => issue.severity === 'warning').map((issue) => issue.message) ?? [])],
                 errors: [],
                 changesProposed: proposal.contactAnalyses.reduce((a, b) => a + b.tracks.length, 0),
                 changesApplied: applied.appliedCount,

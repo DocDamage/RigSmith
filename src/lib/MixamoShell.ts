@@ -85,6 +85,40 @@ export async function consume_pending_character_upload (): Promise<File | null> 
   })
 }
 
+function mount_shell_dialog (overlay: HTMLElement, initial_focus: string): () => void {
+  const opener = document.activeElement
+  const close = (): void => {
+    overlay.remove()
+    if (opener instanceof HTMLElement) opener.focus()
+  }
+  overlay.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      close()
+      return
+    }
+    if (event.key !== 'Tab') return
+    const fields = Array.from(overlay.querySelectorAll<HTMLElement>('button:enabled, a[href], input:enabled, select:enabled, [tabindex="0"]'))
+      .filter((element) => element.getClientRects().length > 0)
+    const first = fields[0]
+    const last = fields[fields.length - 1]
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault()
+      last?.focus()
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault()
+      first?.focus()
+    }
+  })
+  overlay.addEventListener('click', (event) => {
+    if (event.target === overlay) close()
+  })
+  overlay.querySelector('.mx-modal-close')?.addEventListener('click', close)
+  document.body.appendChild(overlay)
+  overlay.querySelector<HTMLElement>(initial_focus)?.focus()
+  return close
+}
+
 export function open_upload_character_modal (on_file_ready?: (file: File) => void): void {
   const existing = document.getElementById('mx-upload-modal-overlay')
   if (existing !== null) {
@@ -105,7 +139,7 @@ export function open_upload_character_modal (on_file_ready?: (file: File) => voi
         <button type="button" class="mx-modal-close" aria-label="Close modal">&times;</button>
       </div>
       <div class="mx-modal-body">
-        <label id="mx-modal-dropzone" class="mx-upload-dropzone" for="mx-modal-file-input">
+        <label id="mx-modal-dropzone" class="mx-upload-dropzone" for="mx-modal-file-input" tabindex="0" role="button">
           <div class="mx-upload-icon">
             <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -135,26 +169,17 @@ export function open_upload_character_modal (on_file_ready?: (file: File) => voi
     </div>
   `
 
-  document.body.appendChild(overlay)
-
-  const close = (): void => {
-    overlay.remove()
-    document.removeEventListener('keydown', on_key)
-  }
-  const on_key = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape') close()
-  }
-  document.addEventListener('keydown', on_key)
-
-  overlay.addEventListener('click', (event) => {
-    if (event.target === overlay) close()
-  })
-  overlay.querySelector('.mx-modal-close')?.addEventListener('click', close)
+  const close = mount_shell_dialog(overlay, '#mx-modal-dropzone')
   overlay.querySelector('#mx-modal-cancel-btn')?.addEventListener('click', close)
 
   const dropzone = overlay.querySelector<HTMLElement>('#mx-modal-dropzone')
   const file_input = overlay.querySelector<HTMLInputElement>('#mx-modal-file-input')
   const status_el = overlay.querySelector<HTMLElement>('#mx-upload-status')
+  dropzone?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    event.preventDefault()
+    file_input?.click()
+  })
 
   const handle_file = async (file: File): Promise<void> => {
     const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
@@ -239,7 +264,7 @@ export function open_mixamo_download_modal (
       <div class="mx-modal-header">
         <div>
           <h2 id="mx-download-modal-title">Download Settings</h2>
-          <p class="mx-download-modal-sub">${animation_label}</p>
+          <p class="mx-download-modal-sub"></p>
         </div>
         <button type="button" class="mx-modal-close" aria-label="Close modal">&times;</button>
       </div>
@@ -290,6 +315,9 @@ export function open_mixamo_download_modal (
             <option value="${BoneNamingStructure.Default}" ${download_settings.bone_naming_structure() === BoneNamingStructure.Default ? 'selected' : ''}>RigSmith Default</option>
           </select>
         </div>
+        ${download_settings.bone_naming_structure() === BoneNamingStructure.Default
+          ? '<p class="mx-standard-only">RigSmith bone names are active. Switch to Pro to change them.</p>'
+          : ''}
       </div>
       <div class="mx-modal-footer">
         <button type="button" class="mx-btn mx-btn-secondary" id="mx-dl-cancel-btn">Cancel</button>
@@ -298,22 +326,9 @@ export function open_mixamo_download_modal (
     </div>
   `
 
-  document.body.appendChild(overlay)
+  overlay.querySelector('.mx-download-modal-sub')!.textContent = animation_label
+  const close = mount_shell_dialog(overlay, '#mx-dl-format')
   ProModeManager.getInstance().bind_toggle_controls(overlay)
-
-  const close = (): void => {
-    overlay.remove()
-    document.removeEventListener('keydown', on_key)
-  }
-  const on_key = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape') close()
-  }
-  document.addEventListener('keydown', on_key)
-
-  overlay.addEventListener('click', (event) => {
-    if (event.target === overlay) close()
-  })
-  overlay.querySelector('.mx-modal-close')?.addEventListener('click', close)
   overlay.querySelector('#mx-dl-cancel-btn')?.addEventListener('click', close)
 
   overlay.querySelector('#mx-dl-confirm-btn')?.addEventListener('click', () => {
@@ -343,14 +358,8 @@ export function open_mixamo_download_modal (
       download_settings.set_keyframe_reduction(reduction_val)
     }
 
-    if (ProModeManager.getInstance().is_pro()) {
-      const bone_val = overlay.querySelector<HTMLSelectElement>('#mx-dl-bone-naming')?.value as BoneNamingStructure | undefined
-      if (bone_val !== undefined) {
-        download_settings.set_bone_naming_structure(bone_val)
-      }
-    } else {
-      download_settings.set_bone_naming_structure(BoneNamingStructure.Mixamo)
-    }
+    const bone_val = overlay.querySelector<HTMLSelectElement>('#mx-dl-bone-naming')?.value as BoneNamingStructure | undefined
+    if (bone_val !== undefined) download_settings.set_bone_naming_structure(bone_val)
 
     close()
     on_confirm_download()

@@ -1,5 +1,6 @@
 import type { MotionCombatWorkbench } from './MotionCombatWorkbench.ts'
 import type { WorkbenchHostAdapter } from './WorkbenchSession.ts'
+import type { WorkbenchTab } from './ActionRegistry.ts'
 
 type WorkbenchModule = typeof import('./MotionCombatWorkbench.ts')
 
@@ -86,6 +87,25 @@ export class WorkbenchLauncher {
     this.placeholder = null
   }
 
+  public async open_route (route: { task?: { tab: WorkbenchTab, guide: string, action: string }, recoveryId?: string }): Promise<void> {
+    const workbench = await this.load()
+    this.mount_loaded(workbench)
+    if (route.task !== undefined) {
+      workbench.open_task(route.task.tab, route.task.guide, route.task.action)
+    } else if (route.recoveryId !== undefined) {
+      await workbench.restore_project(route.recoveryId)
+      workbench.open(undefined, true)
+    } else {
+      workbench.open_task('auto', 'Choose a Project ZIP to continue editing.', 'open-project')
+    }
+  }
+
+  private mount_loaded (workbench: MotionCombatWorkbench): void {
+    this.placeholder?.remove()
+    this.placeholder = null
+    workbench.mount()
+  }
+
   private async open_from_placeholder (toggle: HTMLButtonElement | null): Promise<void> {
     if (toggle === null || toggle.disabled) return
     const original_label = toggle.textContent
@@ -94,11 +114,10 @@ export class WorkbenchLauncher {
     toggle.textContent = 'Loading…'
     try {
       const workbench = await this.load()
-      this.placeholder?.remove()
-      this.placeholder = null
-      workbench.mount()
+      this.mount_loaded(workbench)
       // open it: the real dock's toggle handles syncing from the host and rendering
       document.querySelector<HTMLButtonElement>('#m2m-workbench-toggle')?.click()
+      document.querySelector<HTMLButtonElement>('#m2m-workbench-toggle')?.focus()
     } catch (error) {
       console.error('Failed to load the Motion & Combat Workbench', error)
       toggle.disabled = false

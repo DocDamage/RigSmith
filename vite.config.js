@@ -32,6 +32,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           main: resolve(__dirname, 'src/index.html'),
+          quickStart: resolve(__dirname, 'src/quick-start.html'),
           create: resolve(__dirname, 'src/create.html'),
           retarget: resolve(__dirname, 'src/retarget/index.html'),
           composer: resolve(__dirname, 'src/composer/index.html')

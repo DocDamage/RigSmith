@@ -61,9 +61,13 @@ export class RigSessionBridge {
   }
 
   /** Shows the restore banner if a session was saved and nothing has been loaded yet. */
-  public async offer_restore (): Promise<void> {
+  public async offer_restore (resume = false): Promise<void> {
     const draft = await this.store.load()
     if (draft === null || this.engine.process_step !== ProcessStep.LoadModel) return
+    if (resume) {
+      await this.restore(draft)
+      return
+    }
 
     const load_model_tools = document.querySelector('#load-model-tools')
     if (load_model_tools === null) return

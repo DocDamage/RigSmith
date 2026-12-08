@@ -15,7 +15,6 @@ export class StepLoadTargetModel extends EventTarget {
   private readonly target_bone_tree_dialog: TargetBoneTreeDialog
   private readonly root_bone_selection_dialog: RootBoneSelectionDialog = new RootBoneSelectionDialog()
   private file_input: HTMLInputElement | null = null
-  private load_model_button: HTMLLabelElement | null = null
 
   private retargetable_meshes: Object3D | null = null
 
@@ -63,7 +62,6 @@ export class StepLoadTargetModel extends EventTarget {
   private add_event_listeners (): void {
     // Get DOM elements
     this.file_input = document.getElementById('upload-file') as HTMLInputElement
-    this.load_model_button = document.getElementById('load-model-button') as HTMLLabelElement
 
     if (this.file_input === null) {
       console.error('Could not find file input element')
@@ -71,6 +69,7 @@ export class StepLoadTargetModel extends EventTarget {
     }
 
     // Add event listener for file selection
+    document.getElementById('load-model-button')?.addEventListener('click', () => { this.file_input?.click() })
     this.file_input.addEventListener('change', (event) => {
       console.log('File input changed', event)
       this.handle_file_select(event)

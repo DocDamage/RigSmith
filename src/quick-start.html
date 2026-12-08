@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Quick Start | RigSmith</title>
+    <link rel="icon" type="image/png" href="/images/rigsmith-icon.png" />
+    <link rel="stylesheet" href="./mixamo-theme.css" />
+    <link rel="stylesheet" href="./quick-start.css" />
+    <script type="module" src="./quick-start.ts"></script>
+  </head>
+  <body class="mx-studio-body quick-start">
+    <header>
+      <nav aria-label="Main navigation">
+        <a class="mx-brand" href="/" aria-label="RigSmith Studio">
+          <img class="mx-brand-mark" src="/images/rigsmith-icon.png" width="28" height="28" alt="" />
+          <span class="mx-brand-text">Rig<span>Smith</span></span>
+        </a>
+        <a href="/">Studio</a>
+        <a href="/retarget/index.html">Retarget</a>
+        <a href="/composer/index.html">Remix</a>
+        <span id="quick-start-mode"></span>
+      </nav>
+    </header>
+    <main>
+      <h1>Quick Start</h1>
+      <div class="quick-start-grid">
+        <section class="quick-start-card">
+          <h2>Rig a character</h2>
+          <p>Upload a mesh, line up its joints, then preview it with animation.</p>
+          <a href="/create.html">Open Auto-Rigger</a>
+          <a href="/create.html?example=human">Try the bundled human model</a>
+        </section>
+        <section class="quick-start-card">
+          <h2>Add animations</h2>
+          <p>Choose a rigged character and try clips from the library. Retarget clips from a different skeleton.</p>
+          <a href="/?tab=animations">Browse animations</a>
+          <a href="/retarget/index.html">Retarget an animation</a>
+        </section>
+        <section class="quick-start-card">
+          <h2>Fix an animation</h2>
+          <p>Check a clip for foot sliding, difficult loop transitions, and other motion problems.</p>
+          <a href="/?task=repair">Open animation repair</a>
+        </section>
+        <section class="quick-start-card">
+          <h2>Set up a weapon and attack</h2>
+          <p>Attach a weapon, place its grip and tip, and test an attack against a target.</p>
+          <a href="/?task=attack">Open attack setup</a>
+        </section>
+        <section class="quick-start-card">
+          <h2>Build creature motion</h2>
+          <p>Try wing and tail tools on the bundled dragon or choose a character in Studio.</p>
+          <a href="/?task=creature&amp;example=dragon">Try the dragon walkthrough</a>
+          <a href="/?task=creature&amp;tab=characters">Use another rig</a>
+        </section>
+        <section class="quick-start-card" aria-labelledby="recent-projects">
+          <h2 id="recent-projects">Continue a recent project</h2>
+          <p id="quick-start-recent-status" role="status">Checking this browser for checkpoints…</p>
+          <ul id="quick-start-recent"></ul>
+          <a href="/?open=project">Open a Project ZIP</a>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

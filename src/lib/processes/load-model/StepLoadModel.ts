@@ -109,7 +109,7 @@ export class StepLoadModel extends EventTarget {
 
   public begin (): void {
     if (this.ui.dom_current_step_element !== null) {
-      this.ui.dom_current_step_element.innerHTML = 'Load Model'
+      this.ui.dom_current_step_element.textContent = 'Open a character model'
     }
 
     if (this.ui.dom_load_model_tools !== null) {
@@ -131,6 +131,11 @@ export class StepLoadModel extends EventTarget {
     }
 
     if (this.ui.dom_upload_model_button !== null) {
+      document.querySelector<HTMLElement>('label#model-drop-zone[tabindex]')?.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        this.ui.dom_upload_model_button?.click()
+      })
       // handle file upload
       this.ui.dom_upload_model_button.addEventListener('change', (event: Event) => {
         const file = (event.target as HTMLInputElement | null)?.files?.[0]

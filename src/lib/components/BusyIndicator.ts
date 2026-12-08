@@ -12,7 +12,7 @@ export class BusyIndicator {
    * @param blocked_selectors controls made `inert` while busy — ones that would start
    * conflicting work (e.g. switching character while the current one is still being skinned)
    */
-  constructor (message: string, blocked_selectors: string[] = []) {
+  constructor (message: string, blocked_selectors: string[] = [], private readonly cancel?: () => void) {
     this.message = message
     this.blocked_selectors = blocked_selectors
   }
@@ -42,11 +42,17 @@ export class BusyIndicator {
     if (this.element !== null) return this.element
     const element = document.createElement('div')
     element.className = 'm2m-busy-indicator'
-    element.setAttribute('role', 'status')
-    element.setAttribute('aria-live', 'polite')
-    element.innerHTML = '<span class="m2m-busy-spinner" aria-hidden="true"></span><span class="m2m-busy-text"></span>'
+    element.innerHTML = '<span class="m2m-busy-spinner" aria-hidden="true"></span><span class="m2m-busy-text" role="status"></span>'
     const text = element.querySelector('.m2m-busy-text')
     if (text !== null) text.textContent = this.message
+    if (this.cancel !== undefined) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'm2m-busy-cancel'
+      button.textContent = 'Cancel'
+      button.addEventListener('click', this.cancel)
+      element.append(button)
+    }
     element.hidden = true
     const mount = document.getElementById('viewport-stage') ?? document.body
     mount.appendChild(element)

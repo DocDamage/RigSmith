@@ -170,6 +170,15 @@ class RetargetModule {
     const identical_bones: boolean = this.is_source_and_target_rig_identical() // target rig is a M2M rig
     const tooltip_span: HTMLElement | null = document.querySelector('#continue-button-tooltip')
     const has_at_least_one_bone_mapping = this.step_bone_mapping.has_bone_mappings()
+    const mapping_status = document.querySelector('#retarget-mapping-status')
+    if (mapping_status !== null) {
+      const target_count = this.step_bone_mapping.get_target_bone_names().length
+      const mapped = AnimationRetargetService.getInstance().get_bone_mappings().size
+      mapping_status.textContent = target_count === 0 ? 'Upload a rigged model to begin.'
+        : identical_bones ? 'The skeletons match. Preview an animation.'
+        : mapped === 0 ? 'Suggest joint matches or choose a source joint and its target.'
+        : `${mapped} target joints mapped. Review unmapped joints before previewing.`
+    }
 
     // only show the tooltip if we dont' have any bone mappings to provide guidance to the user
     if (tooltip_span != null) {
