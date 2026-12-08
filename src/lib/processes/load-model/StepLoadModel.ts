@@ -434,7 +434,7 @@ export class StepLoadModel extends EventTarget {
     this.mesh_optimization_report = null
     const skipOptimization = this.skip_mesh_auto_optimization_once
     this.skip_mesh_auto_optimization_once = false
-    if (!this.is_reference_model && !skipOptimization && imported_snapshot.skinned_mesh_count === 0) {
+    if (!this.is_reference_model && !skipOptimization && imported_snapshot.skinned_mesh_count === 0 && imported_snapshot.triangle_count >= 75_000) {
       const controller = new AbortController()
       this.mesh_optimization_controller = controller
       this.mesh_optimization_busy.set_visible(true)
