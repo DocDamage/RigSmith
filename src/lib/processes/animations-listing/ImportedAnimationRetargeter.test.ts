@@ -136,6 +136,57 @@ describe('ImportedAnimationRetargeter', () => {
     expect(positions[positions.length - 2]).toBeCloseTo(2.8)
   })
 
+  it('measures motion from our bind pose when the file opens on its first frame', () => {
+    // FBX exports from game engines bind the skin at frame 0, so the file opens mid-stance
+    const source = humanoid(0, 5)
+    const target = humanoid(Math.PI / 6, 3)
+    const x = new Vector3(1, 0, 0)
+    const y = new Vector3(0, 1, 0)
+    const stance: Array<[string, Vector3, number, number]> = [
+      // bone, axis, first frame angle, last frame angle
+      ['pelvis', y, 0.5, -0.2],
+      ['spine_02', x, 0.4, 0.1],
+      ['neck_01', x, 0.6, -0.2],
+      ['upperarm_l', y, -0.7, 0.3],
+      ['lowerarm_l', y, -1.3, -0.4],
+      ['thigh_l', x, -0.8, -0.1],
+      ['calf_l', x, 1.2, 0.3]
+    ]
+    const duration = 1
+    const clip = new AnimationClip('Sword stance', duration, stance.map(([name, axis, first, last]) =>
+      new QuaternionKeyframeTrack(name + '.quaternion', [0, duration], [
+        ...new Quaternion().setFromAxisAngle(axis, first).toArray(),
+        ...new Quaternion().setFromAxisAngle(axis, last).toArray()
+      ])))
+    for (const [name, axis, first] of stance) source.bones.get(name)!.quaternion.setFromAxisAngle(axis, first)
+    source.scene.updateMatrixWorld(true)
+
+    const baked = ImportedAnimationRetargeter.create(source.scene, target.mesh).retarget(clip, clip.name)
+
+    const source_mixer = new AnimationMixer(source.scene)
+    const target_mixer = new AnimationMixer(target.scene)
+    for (const [mixer, motion] of [[source_mixer, clip], [target_mixer, baked]] as const) {
+      const action = mixer.clipAction(motion).setLoop(LoopOnce, 1)
+      action.clampWhenFinished = true
+      action.play()
+    }
+    const direction = (bones: Map<string, Bone>, a: string, b: string): Vector3 =>
+      bones.get(b)!.getWorldPosition(new Vector3()).sub(bones.get(a)!.getWorldPosition(new Vector3())).normalize()
+    for (const time of [0, 0.5, duration]) {
+      source_mixer.setTime(time)
+      target_mixer.setTime(time)
+      for (const [from, to, tolerance] of [
+        // the spines have different joint counts, so they curve a little differently between the ends
+        ['thigh_r', 'thigh_l', 0.01], ['pelvis', 'neck_01', 0.1], ['clavicle_r', 'clavicle_l', 0.01], ['neck_01', 'head', 0.01],
+        ['upperarm_l', 'lowerarm_l', 0.01], ['lowerarm_l', 'hand_l', 0.01],
+        ['thigh_l', 'calf_l', 0.01], ['calf_l', 'foot_l', 0.01]
+      ] as const) {
+        expect(direction(source.bones, from, to).angleTo(direction(target.bones, from, to)), `${from} to ${to} at ${time}s`)
+          .toBeLessThan(tolerance)
+      }
+    }
+  })
+
   it('refits a stored source motion for a differently proportioned character', async () => {
     const source = humanoid(0, 3)
     source.scene.name = 'Armature'
