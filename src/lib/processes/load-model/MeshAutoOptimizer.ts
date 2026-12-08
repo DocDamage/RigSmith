@@ -146,7 +146,7 @@ export class MeshAutoOptimizer {
     for (const mesh of meshes) {
       const reason = eligible_reason(mesh)
       if (reason !== null && count_triangles(mesh.geometry) > 1000) {
-        report.skipped.push(mesh.name || 'mesh' + meshes.indexOf(mesh) + ': ' + reason)
+        report.skipped.push((mesh.name || 'mesh' + meshes.indexOf(mesh)) + ': ' + reason)
       }
     }
     const eligibleTriangles = eligible.reduce((n, mesh) => n + count_triangles(mesh.geometry), 0)
