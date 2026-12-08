@@ -42,6 +42,22 @@ describe('dense Meshy import preparation', () => {
     expect(geo.getIndex()?.count).toBe(originalTriangles * 3)
   })
 
+  it('handles nonindexed dense triangles without over-removing welded vertices', async () => {
+    const geometry = new PlaneGeometry(10, 10, 48, 48).toNonIndexed()
+    const originalFaceCount = Math.floor(geometry.getAttribute('position').count / 3)
+    const mesh = new Mesh(geometry, new MeshStandardMaterial())
+    mesh.name = 'MeshyNonIndexed'
+    const root = new Group()
+    root.add(mesh)
+    const result = await MeshAutoOptimizer.optimize_scene(root, {
+      autoThresholdTriangles: 1000, targetTriangles: 1200
+    })
+    expect(result.beforeTriangles).toBe(originalFaceCount)
+    expect(result.afterTriangles).toBeLessThan(originalFaceCount)
+    expect(mesh.geometry.getAttribute('uv')).toBeDefined()
+    expect(mesh.geometry.getIndex()).not.toBeNull()
+  })
+
   it('does not auto-reduce skinned or multi-material objects', async () => {
     const rig = new Bone()
     rig.name = 'root'
