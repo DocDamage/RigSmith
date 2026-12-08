@@ -1,6 +1,6 @@
-import * as THREE from 'three'
 import { type OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { Box3, type Object3D, type PerspectiveCamera, type Skeleton, Vector3 } from 'three'
+import { Box3, type Object3D, type PerspectiveCamera, Plane, Raycaster, type Skeleton, Vector2, Vector3 } from 'three'
+import { joint_client_to_ndc, project_joint_to_client } from './JointViewportProjection.ts'
 import { MixamoMarkerRigSolver, type MixamoMarkers } from './MixamoMarkerRigSolver.ts'
 
 export type MarkerKey = keyof MixamoMarkers
@@ -23,6 +23,15 @@ const MARKER_DESCRIPTORS: MarkerDescriptor[] = [
   { key: 'groin', label: 'Groin', color: '#e85a34' }
 ]
 
+interface MarkerDrag {
+  key: MarkerKey
+  pointer_id: number
+  start: Vector2
+  offset: Vector2
+  orbit_enabled: boolean
+  moved: boolean
+}
+
 /**
  * Mixamo-style 2D/3D draggable joint marker overlay for the Standard Auto-Rigger.
  * Projects 3D anatomical landmarks onto the viewport and raycasts drags back
@@ -30,13 +39,13 @@ const MARKER_DESCRIPTORS: MarkerDescriptor[] = [
  */
 export class MixamoMarkerOverlay {
   private readonly container: HTMLElement
-  private readonly lines_svg: SVGSVGElement
-  private readonly line_elements: SVGLineElement[] = []
   private readonly pin_elements = new Map<MarkerKey, HTMLElement>()
+  private readonly raycaster = new Raycaster()
   private markers: MixamoMarkers | null = null
   private mesh_bounds: Box3 = new Box3()
   private mesh_root: Object3D | null = null
-  private active_drag_key: MarkerKey | null = null
+  private drag: MarkerDrag | null = null
+  private selected_key: MarkerKey | null = null
   private symmetry_enabled: boolean = true
   private visible: boolean = false
   private orbit_controls: OrbitControls | undefined
@@ -45,7 +54,8 @@ export class MixamoMarkerOverlay {
   private on_drag_state: ((dragging: boolean) => void) | null = null
 
   constructor (
-    private readonly viewport_element: HTMLElement,
+    viewport_element: HTMLElement,
+    private readonly canvas: HTMLCanvasElement,
     private readonly camera: PerspectiveCamera
   ) {
     this.container = document.createElement('div')
@@ -53,14 +63,7 @@ export class MixamoMarkerOverlay {
     this.container.className = 'mx-marker-overlay'
     this.container.hidden = true
 
-    this.lines_svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    this.lines_svg.setAttribute('class', 'mx-marker-lines')
-    this.lines_svg.setAttribute('aria-hidden', 'true')
-    this.container.appendChild(this.lines_svg)
-
-    this.viewport_element.appendChild(this.container)
-
-    this.build_lines()
+    viewport_element.appendChild(this.container)
     this.build_pins()
     this.bind_pointer_events()
   }
@@ -78,7 +81,7 @@ export class MixamoMarkerOverlay {
   }
 
   public is_dragging (): boolean {
-    return this.active_drag_key !== null
+    return this.drag !== null
   }
 
   public set_on_markers_updated (cb: (markers: MixamoMarkers) => void): void {
@@ -119,6 +122,8 @@ export class MixamoMarkerOverlay {
   }
 
   public clear_markers (): void {
+    this.end_drag()
+    this.selected_key = null
     this.markers = null
   }
 
@@ -142,8 +147,11 @@ export class MixamoMarkerOverlay {
     const knee_l = get_pos('calf_l')
     const knee_r = get_pos('calf_r')
 
-    if (neck !== null) this.markers.chin.copy(neck)
-    if (pelvis !== null) this.markers.groin.copy(pelvis)
+    if (neck !== null && pelvis !== null) {
+      const landmarks = MixamoMarkerRigSolver.landmarks_from_torso(neck, pelvis, this.mesh_bounds)
+      this.markers.chin.copy(landmarks.chin)
+      this.markers.groin.copy(landmarks.groin)
+    }
     if (hand_l !== null) this.markers.wrist_l.copy(hand_l)
     if (hand_r !== null) this.markers.wrist_r.copy(hand_r)
     if (elbow_l !== null) this.markers.elbow_l.copy(elbow_l)
@@ -183,6 +191,7 @@ export class MixamoMarkerOverlay {
   }
 
   public set_visible (visible: boolean): void {
+    if (!visible) this.end_drag()
     this.visible = visible
     this.container.hidden = !visible
     if (visible) {
@@ -194,83 +203,26 @@ export class MixamoMarkerOverlay {
     return this.visible
   }
 
+  public selected_client_position (): Vector2 | null {
+    if (!this.visible || this.markers === null || this.selected_key === null) return null
+    return project_joint_to_client(this.markers[this.selected_key], this.camera, this.canvas.getBoundingClientRect())
+  }
+
   public update_screen_positions (): void {
-    if (!this.visible || this.markers === null) {
-      return
-    }
-
-    const rect = this.viewport_element.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) {
-      return
-    }
-
-    const screen_points = new Map<string, { x: number, y: number, visible: boolean }>()
-
+    if (!this.visible || this.markers === null) return
+    const canvas = this.canvas.getBoundingClientRect()
+    const overlay = this.container.getBoundingClientRect()
+    if (overlay.width <= 0 || overlay.height <= 0) return
+    this.camera.updateWorldMatrix(true, false)
     for (const desc of MARKER_DESCRIPTORS) {
       const el = this.pin_elements.get(desc.key)
       if (el === undefined) continue
-      const world_pos = this.markers[desc.key].clone()
-      const projected = world_pos.project(this.camera)
-
-      if (projected.z > 1) {
-        el.style.display = 'none'
-        screen_points.set(desc.key, { x: 0, y: 0, visible: false })
-        continue
+      const point = project_joint_to_client(this.markers[desc.key], this.camera, canvas)
+      el.style.display = point === null ? 'none' : 'flex'
+      if (point !== null) {
+        el.style.left = `${point.x - overlay.left}px`
+        el.style.top = `${point.y - overlay.top}px`
       }
-
-      el.style.display = 'flex'
-      const x = (projected.x * 0.5 + 0.5) * rect.width
-      const y = (-projected.y * 0.5 + 0.5) * rect.height
-      el.style.left = `${x}px`
-      el.style.top = `${y}px`
-      screen_points.set(desc.key, { x, y, visible: true })
-    }
-
-    // Virtual chest anchor slightly below chin for connecting arm lines visually
-    const chest_world = this.markers.chin.clone().lerp(this.markers.groin, 0.22)
-    const chest_proj = chest_world.project(this.camera)
-    screen_points.set('chest', {
-      x: (chest_proj.x * 0.5 + 0.5) * rect.width,
-      y: (-chest_proj.y * 0.5 + 0.5) * rect.height,
-      visible: chest_proj.z <= 1
-    })
-
-    const pairs: Array<[string, string]> = [
-      ['chin', 'chest'],
-      ['chest', 'groin'],
-      ['chest', 'elbow_l'],
-      ['elbow_l', 'wrist_l'],
-      ['chest', 'elbow_r'],
-      ['elbow_r', 'wrist_r'],
-      ['groin', 'knee_l'],
-      ['groin', 'knee_r']
-    ]
-
-    pairs.forEach(([from_key, to_key], idx) => {
-      const line = this.line_elements[idx]
-      const a = screen_points.get(from_key)
-      const b = screen_points.get(to_key)
-      if (line === undefined || a === undefined || b === undefined || !a.visible || !b.visible) {
-        line?.setAttribute('visibility', 'hidden')
-        return
-      }
-      line.setAttribute('visibility', 'visible')
-      line.setAttribute('x1', String(a.x))
-      line.setAttribute('y1', String(a.y))
-      line.setAttribute('x2', String(b.x))
-      line.setAttribute('y2', String(b.y))
-    })
-  }
-
-  private build_lines (): void {
-    this.lines_svg.innerHTML = ''
-    this.line_elements.length = 0
-    for (let i = 0; i < 8; i++) {
-      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line')
-      line.setAttribute('class', 'mx-marker-line')
-      line.setAttribute('visibility', 'hidden')
-      this.lines_svg.appendChild(line)
-      this.line_elements.push(line)
     }
   }
 
@@ -285,16 +237,26 @@ export class MixamoMarkerOverlay {
       pin.dataset.markerKey = desc.key
       pin.style.setProperty('--mx-marker-color', desc.color)
       pin.setAttribute('aria-label', `Move ${desc.label} marker`)
-      pin.innerHTML = `
-        <span class="mx-marker-ring"><span class="mx-marker-dot"></span></span>
-        <span class="mx-marker-tag">${desc.label}</span>
-      `
+      pin.innerHTML = '<span class="mx-marker-ring"><span class="mx-marker-dot"></span></span>'
+      pin.addEventListener('focus', () => { this.selected_key = desc.key })
+      pin.addEventListener('keydown', (event) => this.nudge_marker(event, desc.key))
+      pin.addEventListener('lostpointercapture', (event) => {
+        if (event.pointerId === this.drag?.pointer_id) this.end_drag()
+      })
 
       pin.addEventListener('pointerdown', (event: PointerEvent) => {
-        if (event.button !== 0) return
+        if (event.button !== 0 || this.drag !== null || this.markers === null) return
+        const origin = project_joint_to_client(this.markers[desc.key], this.camera, this.canvas.getBoundingClientRect())
+        if (origin === null) return
         event.preventDefault()
         event.stopPropagation()
-        this.active_drag_key = desc.key
+        const pointer = new Vector2(event.clientX, event.clientY)
+        this.drag = {
+          key: desc.key, pointer_id: event.pointerId, start: pointer,
+          offset: origin.sub(pointer), orbit_enabled: this.orbit_controls?.enabled ?? false, moved: false
+        }
+        this.selected_key = desc.key
+        pin.focus({ preventScroll: true })
         pin.classList.add('is-dragging')
         this.on_drag_state?.(true)
         if (this.orbit_controls !== undefined) {
@@ -309,70 +271,84 @@ export class MixamoMarkerOverlay {
   }
 
   private bind_pointer_events (): void {
-    window.addEventListener('pointermove', (event: PointerEvent) => {
-      if (this.active_drag_key === null || this.markers === null) {
-        return
-      }
-      const next_pos = this.raycast_marker_position(event, this.markers[this.active_drag_key])
-      if (next_pos === null) {
-        return
-      }
-
-      this.markers[this.active_drag_key].copy(next_pos)
-
-      if (this.symmetry_enabled) {
-        const desc = MARKER_DESCRIPTORS.find(d => d.key === this.active_drag_key)
-        if (desc?.pair !== undefined) {
-          const center_x = this.mesh_bounds.getCenter(new Vector3()).x
-          const mirrored = next_pos.clone()
-          mirrored.x = 2 * center_x - next_pos.x
-          this.markers[desc.pair].copy(mirrored)
-        }
-      }
-
-      this.update_screen_positions()
-      this.on_markers_updated?.(this.markers)
+    window.addEventListener('pointermove', (event) => { this.move_drag(event, false) })
+    window.addEventListener('pointerup', (event) => {
+      if (event.pointerId !== this.drag?.pointer_id) return
+      this.move_drag(event, true)
+      this.end_drag()
     })
-
-    const stop_drag = (): void => {
-      if (this.active_drag_key === null) {
-        return
-      }
-      const pin = this.pin_elements.get(this.active_drag_key)
-      pin?.classList.remove('is-dragging')
-      this.active_drag_key = null
-      this.on_drag_state?.(false)
-      if (this.orbit_controls !== undefined) {
-        this.orbit_controls.enabled = true
-      }
-    }
-
-    window.addEventListener('pointerup', stop_drag)
-    window.addEventListener('pointercancel', stop_drag)
+    window.addEventListener('pointercancel', (event) => {
+      if (event.pointerId === this.drag?.pointer_id) this.end_drag()
+    })
+    window.addEventListener('blur', () => { this.end_drag() })
   }
 
-  private raycast_marker_position (event: PointerEvent, current_pos: Vector3): Vector3 | null {
-    const rect = this.viewport_element.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) {
-      return null
+  private move_drag (event: PointerEvent, settle_depth: boolean): void {
+    const drag = this.drag
+    if (drag === null || event.pointerId !== drag.pointer_id || this.markers === null) return
+    const pointer = new Vector2(event.clientX, event.clientY)
+    if (!drag.moved && pointer.distanceToSquared(drag.start) < 4) return
+    const next = this.raycast_marker_position(pointer.add(drag.offset), this.markers[drag.key], settle_depth)
+    if (next === null) return
+    drag.moved = true
+    this.move_marker(drag.key, next)
+  }
+
+  private end_drag (): void {
+    const drag = this.drag
+    if (drag === null) return
+    this.drag = null
+    const pin = this.pin_elements.get(drag.key)
+    pin?.classList.remove('is-dragging')
+    if (pin?.hasPointerCapture?.(drag.pointer_id)) pin.releasePointerCapture(drag.pointer_id)
+    if (this.orbit_controls !== undefined) this.orbit_controls.enabled = drag.orbit_enabled
+    this.on_drag_state?.(false)
+  }
+
+  private nudge_marker (event: KeyboardEvent, key: MarkerKey): void {
+    if (this.drag !== null || this.markers === null || event.altKey || event.ctrlKey || event.metaKey) return
+    const offsets: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+    const offset = offsets[event.key]
+    if (offset === undefined) return
+    event.preventDefault()
+    event.stopPropagation()
+    const current = this.markers[key]
+    const point = project_joint_to_client(current, this.camera, this.canvas.getBoundingClientRect())
+    if (point === null) return
+    point.addScaledVector(new Vector2(...offset), event.shiftKey ? 5 : 1)
+    const next = this.raycast_marker_position(point, current, false)
+    if (next === null) return
+    this.selected_key = key
+    this.on_drag_state?.(true)
+    this.move_marker(key, next)
+    this.on_drag_state?.(false)
+  }
+
+  private move_marker (key: MarkerKey, position: Vector3): void {
+    if (this.markers === null) return
+    this.markers[key].copy(position)
+    const pair = this.symmetry_enabled ? MARKER_DESCRIPTORS.find((desc) => desc.key === key)?.pair : undefined
+    if (pair !== undefined) {
+      const center_x = (this.mesh_bounds.min.x + this.mesh_bounds.max.x) / 2
+      this.markers[pair].set(2 * center_x - position.x, position.y, position.z)
     }
+    this.update_screen_positions()
+    this.on_markers_updated?.(this.markers)
+  }
 
-    const ndc = new THREE.Vector2(
-      ((event.clientX - rect.left) / rect.width) * 2 - 1,
-      -((event.clientY - rect.top) / rect.height) * 2 + 1
-    )
-
-    const raycaster = new THREE.Raycaster()
-    raycaster.setFromCamera(ndc, this.camera)
-
-    if (this.mesh_root !== null) {
-      const hits = raycaster.intersectObject(this.mesh_root, true)
+  private raycast_marker_position (client: Vector2, current_pos: Vector3, settle_depth: boolean): Vector3 | null {
+    const rect = this.canvas.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return null
+    this.camera.updateWorldMatrix(true, false)
+    this.raycaster.setFromCamera(joint_client_to_ndc(client, rect), this.camera)
+    if (settle_depth && this.mesh_root !== null) {
+      const hits = this.raycaster.intersectObject(this.mesh_root, true)
       if (hits.length > 0) {
         const first = hits[0].point.clone()
         const size = this.mesh_bounds.getSize(new Vector3())
         const far = Math.max(1, size.length() * 2)
-        const reverse_origin = first.clone().add(raycaster.ray.direction.clone().multiplyScalar(far))
-        const reverse_ray = new THREE.Raycaster(reverse_origin, raycaster.ray.direction.clone().negate())
+        const reverse_origin = first.clone().addScaledVector(this.raycaster.ray.direction, far)
+        const reverse_ray = new Raycaster(reverse_origin, this.raycaster.ray.direction.clone().negate())
         const reverse_hits = reverse_ray.intersectObject(this.mesh_root, true)
         if (reverse_hits.length > 0) {
           return first.add(reverse_hits[0].point).multiplyScalar(0.5)
@@ -381,10 +357,7 @@ export class MixamoMarkerOverlay {
       }
     }
 
-    // Fallback: intersect plane facing camera passing through current marker position
-    const plane_normal = this.camera.getWorldDirection(new Vector3()).normalize()
-    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(plane_normal, current_pos)
-    const hit = new Vector3()
-    return raycaster.ray.intersectPlane(plane, hit) !== null ? hit : null
+    const plane = new Plane().setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new Vector3()), current_pos)
+    return this.raycaster.ray.intersectPlane(plane, new Vector3())
   }
 }

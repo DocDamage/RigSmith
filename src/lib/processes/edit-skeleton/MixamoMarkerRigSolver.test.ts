@@ -104,6 +104,9 @@ describe('MixamoMarkerRigSolver', () => {
     expect(world_pos('calf_l').distanceTo(markers.knee_l)).toBeLessThan(0.01)
     expect(world_pos('calf_r').distanceTo(markers.knee_r)).toBeLessThan(0.01)
     expect(world_pos('head_leaf').y).toBeGreaterThan(2.0)
+    const recovered = MixamoMarkerRigSolver.landmarks_from_torso(world_pos('neck_01'), world_pos('pelvis'), bounds)
+    expect(recovered.chin.distanceTo(markers.chin)).toBeLessThan(1e-7)
+    expect(recovered.groin.distanceTo(markers.groin)).toBeLessThan(1e-7)
 
     // Finger tip should extend past the wrist along the forearm direction (down & outward for A-pose)
     const hand_l = world_pos('hand_l')

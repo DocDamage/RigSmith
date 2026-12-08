@@ -24,7 +24,11 @@ export class EditorViewport {
     this.camera_shake.start(intensity, duration)
   }
 
-  public start (update_step: (delta_time: number) => void, update_overlays: (delta_time: number) => void): void {
+  public start (
+    update_step: (delta_time: number) => void,
+    update_overlays: (delta_time: number) => void,
+    read_frame?: (canvas: HTMLCanvasElement) => void
+  ): void {
     const frame = (): void => {
       requestAnimationFrame(frame)
       const delta_time = this.clock.getDelta()
@@ -34,6 +38,7 @@ export class EditorViewport {
       this.frame_listeners.forEach((listener) => { listener(delta_time) })
       update_overlays(delta_time)
       this.renderer.render(this.scene, this.camera)
+      read_frame?.(this.renderer.domElement)
 
       const view_helper = this.environment.get_view_helper()
       view_helper?.render(this.renderer)

@@ -17,6 +17,16 @@ export interface MixamoMarkers {
  * world space and aligning bone rotations to match the character's pose.
  */
 export class MixamoMarkerRigSolver {
+  /** Recover the landmarks from the fitted joints when returning from the 3D editor. */
+  public static landmarks_from_torso (neck: Vector3, pelvis: Vector3, bounds: Box3): Pick<MixamoMarkers, 'chin' | 'groin'> {
+    const height = Math.max(bounds.max.y - bounds.min.y, 0.25)
+    const torso = Math.max((neck.y - pelvis.y) / 0.85, height * 0.18)
+    return {
+      chin: new Vector3(neck.x, neck.y + torso * 0.03, 2 * neck.z - pelvis.z),
+      groin: new Vector3(pelvis.x, pelvis.y - torso * 0.12, pelvis.z)
+    }
+  }
+
   /**
    * Computes sensible initial marker positions in world space from the
    * character mesh's bounding box (assumed upright on Y, facing +Z).

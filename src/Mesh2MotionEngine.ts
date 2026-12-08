@@ -17,6 +17,8 @@ import { StepEditSkeleton } from './lib/processes/edit-skeleton/StepEditSkeleton
 import { MeshDragBonePlacement } from './lib/processes/edit-skeleton/MeshDragBonePlacement.ts'
 import { MixamoMarkerOverlay } from './lib/processes/edit-skeleton/MixamoMarkerOverlay.ts'
 import { MixamoMarkerRigSolver } from './lib/processes/edit-skeleton/MixamoMarkerRigSolver.ts'
+import { JointMagnifier } from './lib/processes/edit-skeleton/JointMagnifier.ts'
+import { project_joint_to_client } from './lib/processes/edit-skeleton/JointViewportProjection.ts'
 import { StepAnimationsListing } from './lib/processes/animations-listing/StepAnimationsListing.ts'
 import { ArmExtensionControl } from './lib/processes/animations-listing/ArmExtensionControl.ts'
 import { DownloadSettings } from './lib/processes/export-to-file/DownloadSettings.ts'
@@ -142,6 +144,7 @@ export class Mesh2MotionEngine {
     this.export_service = new EditorExportService(this.download_settings, this.file_export_step)
     this.mesh_drag_bone_placement = new MeshDragBonePlacement(
       this.camera,
+      this.renderer.domElement,
       this.edit_skeleton_step,
       this.load_model_step,
       this.weight_skin_step,
@@ -162,8 +165,10 @@ export class Mesh2MotionEngine {
     this.scene_environment.setup_environment()
     this.viewport = new EditorViewport(this.renderer, this.scene, this.camera, this.scene_environment)
     const viewport_stage = document.getElementById('viewport-stage')
+    const magnifier_toggle = document.querySelector<HTMLInputElement>('#mx-joint-magnifier-toggle')
+    const magnifier = viewport_stage === null || magnifier_toggle === null ? null : new JointMagnifier(viewport_stage)
     if (viewport_stage !== null && document.body.classList.contains('mx-create-page')) {
-      this.mixamo_marker_overlay = new MixamoMarkerOverlay(viewport_stage, this.camera)
+      this.mixamo_marker_overlay = new MixamoMarkerOverlay(viewport_stage, this.renderer.domElement, this.camera)
       const orbit_controls = this.scene_environment.get_orbit_controls()
       if (orbit_controls !== undefined) {
         this.mixamo_marker_overlay.set_orbit_controls(orbit_controls)
@@ -207,6 +212,21 @@ export class Mesh2MotionEngine {
     }, (delta_time) => {
       this.workbench.frame_change(delta_time)
       this.mixamo_marker_overlay?.update_screen_positions()
+    }, (canvas) => {
+      if (magnifier === null) return
+      let target: THREE.Vector2 | null = null
+      if (this.process_step === ProcessStep.EditSkeleton && magnifier_toggle?.checked === true &&
+        !this.edit_skeleton_step.is_weight_painting_enabled()) {
+        if (this.is_mixamo_marker_mode_active()) {
+          target = this.mixamo_marker_overlay?.selected_client_position() ?? null
+        } else {
+          const selected = this.edit_skeleton_step.get_currently_selected_bone()
+          if (selected !== null) {
+            target = project_joint_to_client(selected.getWorldPosition(new THREE.Vector3()), this.camera, canvas.getBoundingClientRect())
+          }
+        }
+      }
+      magnifier.update(canvas, target)
     })
     this.inject_build_version()
     this.setup_tooltips()

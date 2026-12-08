@@ -84,7 +84,7 @@
             <span class="model-drop-zone-subtext">
               GLB, FBX, or ZIP
               <img
-                data-tippy-content="GLB and FBX preferred. ZIP is for GLTF+BIN and textures separately. DAE+textures is also supported in ZIP format."
+                data-tippy-content="Upload a GLB or FBX, or a ZIP with an OBJ, FBX, glTF, or Collada model and its textures."
                 src="images/icons/help.svg" alt="Help" width="16" height="16" />
             </span>
           </label>
@@ -249,10 +249,14 @@
         </div>
 
         <span id="skeleton-step-actions">
+          <label class="mx-joint-magnifier-control">
+            <input type="checkbox" id="mx-joint-magnifier-toggle" checked />
+            Joint magnifier (3×)
+          </label>
           <!-- Standard Mixamo Marker Placement UI -->
           <div id="mx-marker-panel" class="mx-standard-only mx-marker-panel">
             <p class="mx-step-hint">
-              Check the suggested joint positions. Move any marker that falls outside its joint.
+              Drag the points onto the joints. For fine adjustments, focus a point and use the arrow keys.
             </p>
 
             <div class="mx-marker-legend">

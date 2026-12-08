@@ -149,7 +149,7 @@ export function open_upload_character_modal (on_file_ready?: (file: File) => voi
           </div>
           <div class="mx-upload-headline">Drop a character file here</div>
           <div class="mx-upload-sub">or click to browse your computer</div>
-          <div class="mx-upload-formats">Supports <strong>.FBX</strong>, <strong>.GLB</strong>, and <strong>.ZIP</strong> (GLTF + BIN + textures)</div>
+          <div class="mx-upload-formats">Upload a <strong>GLB</strong> or <strong>FBX</strong>, or a <strong>ZIP</strong> with an OBJ, FBX, glTF, or Collada model and its textures.</div>
         </label>
         <input id="mx-modal-file-input" type="file" accept=".glb,.fbx,.zip" style="display: none;" />
         <div class="mx-upload-tips">

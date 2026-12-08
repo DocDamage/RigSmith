@@ -26,7 +26,7 @@ Browse built-in characters and creature rigs, or bring a character you rigged yo
 
 ### Auto-Rigger and weight painting
 
-Import a GLB or FBX model. For glTF or COLLADA models with external assets, upload a ZIP containing the model, buffers, and textures. Use **Prepare Character** to align an upright humanoid and suggest joints. Check the joints, bind the mesh, and try the reference motions before opening Studio. Creature templates use the 3D joint editor. Pro exposes template and scale settings, direct bone editing, weight painting, and multi-clip export.
+Import a GLB or FBX model. Upload a ZIP for OBJ, FBX, glTF, or Collada models with external assets. Include the model, textures, and any referenced material or buffer files. Use **Prepare Character** to align an upright humanoid and suggest joints. Check the joints, bind the mesh, and try the reference motions before opening Studio. Creature templates use the 3D joint editor. Pro exposes template and scale settings, direct bone editing, weight painting, and multi-clip export.
 
 <table>
   <tr><th>Orient the model</th><th>Place joint markers</th></tr>
