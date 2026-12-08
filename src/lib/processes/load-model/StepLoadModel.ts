@@ -10,6 +10,8 @@ import { ModalDialog } from '../../ModalDialog.ts'
 import { Utility } from '../../Utilities.ts'
 import { ModelCleanupUtility } from './ModelCleanupUtility.ts'
 import { ModelAnalysisReport } from './ModelAnalysisReport.ts'
+import { MeshAutoOptimizer, type MeshAutoOptimizationReport } from './MeshAutoOptimizer.ts'
+import { BusyIndicator } from '../../components/BusyIndicator.ts'
 import { type ModelImportAnalysis } from './interfaces/ModelImportAnalysis'
 import { type SceneSnapshot } from './interfaces/SceneSnapshot'
 import { PlatformUtils } from '../../PlatformUtils.ts'
@@ -37,6 +39,8 @@ export class StepLoadModel extends EventTarget {
 
   // diagnostic snapshot of what the file contained vs. what import produced
   private import_analysis: ModelImportAnalysis | null = null
+  private mesh_optimization_report: MeshAutoOptimizationReport | null = null
+  private readonly mesh_optimization_busy = new BusyIndicator('Optimizing dense mesh for rigging…')
 
   // there can be multiple objects in a model, so store them in a list
   private readonly geometry_list: BufferGeometry[] = []
@@ -245,6 +249,7 @@ export class StepLoadModel extends EventTarget {
     this.mesh_has_broken_material = false
     this.preserve_skinned_mesh = false
     this.import_analysis = null
+    this.mesh_optimization_report = null
   }
 
   public reset_model_position (): void {
@@ -286,7 +291,10 @@ export class StepLoadModel extends EventTarget {
     } else if (file_extension === 'glb') {
       this.gltf_loader.load(model_file_path as string, (gltf) => {
         const loaded_scene: Group = gltf.scene
-        this.process_loaded_scene(loaded_scene)
+        void this.process_loaded_scene(loaded_scene).catch((err: unknown) => {
+          console.error('Model import preparation failed:', err)
+          new ModalDialog('Could not prepare imported model', err instanceof Error ? err.message : String(err)).show()
+        })
       })
     } else if (file_extension === 'zip') {
       console.log('ZIP file can contain GLTF+BIN model data')
@@ -311,7 +319,7 @@ export class StepLoadModel extends EventTarget {
       // TODO: add the processed, cleaned up data instead of the fbx_scene directly
       loaded_scene.add(results.fbx_scene)
 
-      this.process_loaded_scene(loaded_scene)
+      return this.process_loaded_scene(loaded_scene)
     }).catch((error) => {
       console.warn('some type of error', error)
     })
@@ -329,7 +337,7 @@ export class StepLoadModel extends EventTarget {
       try {
         const scene = await zip_loader.loadModelFromZip(buffer)
         console.log('Model loaded from ZIP:', scene)
-        this.process_loaded_scene(scene)
+        await this.process_loaded_scene(scene)
       } catch (err) {
         // if no GLTF file found, or other error, show dialog
         console.error('Failed to load model from ZIP:', err)
@@ -359,7 +367,7 @@ export class StepLoadModel extends EventTarget {
     }
   }
 
-  private process_loaded_scene (loaded_scene: Scene | Group): void {
+  private async process_loaded_scene (loaded_scene: Scene | Group): Promise<void> {
     // capture the file contents before any cleanup/normalization runs. this has to
     // happen first because the steps below mutate geometry that is shared with the
     // scene the loader handed us
@@ -418,6 +426,26 @@ export class StepLoadModel extends EventTarget {
       return
     }
 
+    // Optimize only dense unrigged user uploads, before generating skin weights.
+    // Already-rigged characters and reference rigs must remain untouched.
+    this.mesh_optimization_report = null
+    if (!this.is_reference_model && imported_snapshot.skinned_mesh_count === 0) {
+      this.mesh_optimization_busy.set_visible(true)
+      try {
+        const report = await MeshAutoOptimizer.optimize_scene(clean_scene_with_only_models)
+        this.mesh_optimization_report = report
+        if (report.optimizedMeshes > 0) {
+          console.info('RigSmith auto-optimized imported mesh:',
+            report.beforeTriangles, '->', report.afterTriangles, 'triangles', report)
+        }
+        if (report.skipped.length > 0) {
+          console.warn('Some mesh parts could not be safely optimized:', report.skipped)
+        }
+      } finally {
+        this.mesh_optimization_busy.set_visible(false)
+      }
+    }
+
     // every transform is already baked into the geometry at this point, so the
     // skinning process sees the identity transforms it needs. just make sure the
     // matrices are current for the bounding box calculations below
@@ -473,6 +501,11 @@ export class StepLoadModel extends EventTarget {
    */
   public get_import_analysis (): ModelImportAnalysis | null {
     return this.import_analysis
+  }
+
+  /** Details of the last automatic, non-destructive dense-mesh import pass. */
+  public get_mesh_optimization_report (): MeshAutoOptimizationReport | null {
+    return this.mesh_optimization_report
   }
 
   public model_meshes (): Scene {
