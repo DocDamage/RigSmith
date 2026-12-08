@@ -194,7 +194,7 @@ export class UniversalExportCenter {
         ],
         limitations: isPortableOnly
           ? [
-              'External engines (Unity/Unreal/Godot) do not automatically execute Mesh2Motion foot IK, tail physics, or combat state machines from raw GLB/FBX alone.',
+              'External engines (Unity/Unreal/Godot) do not automatically execute RigSmith foot IK, tail physics, or combat state machines from raw GLB/FBX alone.',
               'Use "m2m-project" or "standalone-player" preset to preserve live runtime grounding and combat behavior.'
             ]
           : []
@@ -270,7 +270,7 @@ export class UniversalExportCenter {
       }
     }
 
-    const safeName = (options.project.name || 'Mesh2Motion_Project').replace(/\s+/g, '_')
+    const safeName = (options.project.name || 'RigSmith_Project').replace(/\s+/g, '_')
 
     if (options.preset === 'glb-standard' || options.preset === 'fbx-standard') {
       const fmt = options.preset === 'fbx-standard' ? 'fbx' : 'glb'

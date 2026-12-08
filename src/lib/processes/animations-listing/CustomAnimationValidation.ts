@@ -41,7 +41,7 @@ export default class CustomAnimationValidation {
         extra_in_animation,
         animation_bone_map
       )
-      throw new IncompatibleSkeletonError('Bone names don\'t match the Mesh2Motion rig:\n' + details)
+      throw new IncompatibleSkeletonError('Bone names don\'t match the RigSmith rig:\n' + details)
     }
   }
 
@@ -108,13 +108,13 @@ export default class CustomAnimationValidation {
     let details = ''
 
     if (missing_from_animation.length > 0) {
-      details += 'Missing from animation (in Mesh2Motion but not animation):\n'
+      details += 'Missing from animation (in RigSmith but not animation):\n'
       details += missing_from_animation.join(', ')
     }
 
     if (extra_in_animation.length > 0) {
       if (details.length > 0) details += '\n\n'
-      details += 'Extra in animation (in animation but not in Mesh2Motion):\n'
+      details += 'Extra in animation (in animation but not in RigSmith):\n'
       extra_in_animation.forEach((bone) => {
         const clips = animation_bone_map.get(bone)
         const clip_names = clips ? Array.from(clips).join(', ') : 'unknown'

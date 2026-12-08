@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Mixamo Studio Theme & 3-Column Layout for Mesh2Motion (Offline)
+   RigSmith Studio theme and three-column layout
    ========================================================================== */
 
 :root {
@@ -8,33 +8,35 @@
   --mx-left-width: 390px;
   --mx-right-width: 300px;
 
-  /* Mixamo Dark Studio Palette */
-  --mx-bg-app: #1c1d20;
-  --mx-bg-nav: #232428;
-  --mx-bg-panel: #2a2b2f;
-  --mx-bg-panel-alt: #242529;
-  --mx-bg-card: #33353b;
-  --mx-bg-card-hover: #3b3e45;
+  /* RigSmith graphite surfaces */
+  --mx-bg-app: #1a1e24;
+  --mx-bg-nav: #1f242a;
+  --mx-bg-panel: #282f37;
+  --mx-bg-panel-alt: #222830;
+  --mx-bg-card: #323a44;
+  --mx-bg-card-hover: #3b4550;
   --mx-bg-input: #1b1c1f;
   --mx-border: #16171a;
   --mx-border-subtle: #3b3d44;
 
-  --mx-text: #f1f3f5;
-  --mx-text-muted: #a4a8b0;
+  --mx-text: #e9edf1;
+  --mx-text-muted: #c9d2da;
   --mx-text-dim: #737780;
 
-  /* Iconic Mixamo Orange CTA + Adobe Blue Active Accent */
-  --mx-orange: #e85a34;
-  --mx-orange-hover: #f26c47;
-  --mx-orange-active: #d14c28;
-  --mx-blue: #1473e6;
-  --mx-blue-hover: #2680eb;
+  /* RigSmith cyan accents and contrast-safe button fills */
+  --mx-brand-accent: #00b4ff;
+  --mx-primary: #006f9c;
+  --mx-primary-hover: #007ba3;
+  --mx-primary-active: #005b80;
+  --mx-blue: #087ca5;
+  --mx-blue-hover: #006b92;
 
-  --mx-viewport-bg: radial-gradient(circle at 50% 42%, #3f4249 0%, #2d2f34 62%, #222428 100%);
+  --mx-viewport-bg: radial-gradient(circle at 50% 42%, #414c59 0%, #2f3741 62%, #222830 100%);
   --mx-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 
 [data-theme="light"] {
+  --mx-brand-accent: #006e9a;
   --text-primary: #1f2328;
   --text-alternate: #5b626d;
   --link-color: #1473e6;
@@ -123,25 +125,21 @@ body.mx-studio-body nav.mx-navbar {
 }
 
 .mx-brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 4px;
-  background: var(--mx-orange);
-  color: #fff;
-  font-weight: 800;
-  font-size: 14px;
-  letter-spacing: -0.04em;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 7px;
 }
 
 .mx-brand-text {
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 800;
-  letter-spacing: 0.14em;
+  letter-spacing: -0.025em;
   color: var(--mx-text);
-  text-transform: uppercase;
+}
+
+.mx-brand-text > span {
+  color: var(--mx-brand-accent);
 }
 
 body.mx-studio-body nav.mx-navbar a.mx-nav-tab,
@@ -177,7 +175,7 @@ body.mx-studio-body nav.mx-navbar button.mx-nav-tab:hover {
 body.mx-studio-body nav.mx-navbar .active-nav-item {
   color: var(--mx-text) !important;
   background: transparent !important;
-  border-bottom: 2px solid var(--mx-orange) !important;
+  border-bottom: 2px solid var(--mx-brand-accent) !important;
 }
 
 .mx-nav-divider {
@@ -206,7 +204,7 @@ body.mx-studio-body nav.mx-navbar .active-nav-item {
   height: 30px !important;
   padding: 0 12px !important;
   margin-right: 8px !important;
-  background: var(--mx-orange) !important;
+  background: var(--mx-primary) !important;
   color: #fff !important;
   border: none !important;
   border-radius: 3px !important;
@@ -221,7 +219,7 @@ body.mx-studio-body nav.mx-navbar .active-nav-item {
 }
 
 .mx-nav-upload-btn:hover {
-  background: var(--mx-orange-hover) !important;
+  background: var(--mx-primary-hover) !important;
   transform: none !important;
 }
 
@@ -566,7 +564,7 @@ body.mx-studio-body .anim-custom-item.is-playing {
 
 body.mx-studio-body .anim-item[data-selected="true"]:not(.is-playing),
 body.mx-studio-body .anim-custom-item[data-selected="true"]:not(.is-playing) {
-  border-color: color-mix(in srgb, var(--mx-orange) 75%, transparent);
+  border-color: color-mix(in srgb, var(--mx-primary) 75%, transparent);
 }
 
 body.mx-studio-body .anim-play-button {
@@ -604,7 +602,7 @@ body.mx-studio-body .anim-row-checkbox input[type="checkbox"] {
   width: 14px;
   height: 14px;
   flex-shrink: 0;
-  accent-color: var(--mx-orange);
+  accent-color: var(--mx-primary);
   margin: 0;
 }
 
@@ -852,7 +850,7 @@ body.mx-studio-body.mx-composer-page #tool-panel {
   gap: 8px;
 }
 
-/* Iconic Mixamo Orange DOWNLOAD split button */
+/* Download split button */
 body.mx-studio-body .download-combo {
   width: 100%;
   display: flex;
@@ -864,7 +862,7 @@ body.mx-studio-body .download-combo #export-composer-button,
 body.mx-studio-body .mx-download-cta {
   flex: 1 1 auto;
   height: 40px;
-  background: var(--mx-orange) !important;
+  background: var(--mx-primary) !important;
   border: none !important;
   border-radius: 4px 0 0 4px;
   color: #fff !important;
@@ -879,7 +877,7 @@ body.mx-studio-body .mx-download-cta {
 body.mx-studio-body .download-combo #export-button:hover:not(:disabled),
 body.mx-studio-body .download-combo #export-retargeting-button:hover:not(:disabled),
 body.mx-studio-body .download-combo #export-composer-button:hover:not(:disabled) {
-  background: var(--mx-orange-hover) !important;
+  background: var(--mx-primary-hover) !important;
   transform: none !important;
 }
 
@@ -891,7 +889,7 @@ body.mx-studio-body .download-combo #export-button:disabled {
 body.mx-studio-body #download-settings-toggle.download-split-toggle {
   height: 40px;
   width: 38px;
-  background: var(--mx-orange-active) !important;
+  background: var(--mx-primary-active) !important;
   border: none !important;
   border-left: 1px solid rgba(0, 0, 0, 0.25) !important;
   border-radius: 0 4px 4px 0 !important;
@@ -900,7 +898,7 @@ body.mx-studio-body #download-settings-toggle.download-split-toggle {
 }
 
 body.mx-studio-body #download-settings-toggle.download-split-toggle:hover {
-  background: var(--mx-orange) !important;
+  background: var(--mx-primary) !important;
 }
 
 body.mx-studio-body #animation-selection-count {
@@ -1187,12 +1185,12 @@ body.mx-studio-body .download-settings-panel {
 
 .mx-upload-dropzone:hover,
 .mx-upload-dropzone.drag-over {
-  border-color: var(--mx-orange);
-  background: rgba(232, 90, 52, 0.08);
+  border-color: var(--mx-primary);
+  background: color-mix(in srgb, var(--mx-brand-accent) 8%, transparent);
 }
 
 .mx-upload-icon {
-  color: var(--mx-orange);
+  color: var(--mx-primary);
 }
 
 .mx-upload-headline {
@@ -1436,7 +1434,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 }
 
 .mx-pro-nav-pill input:checked + .mx-pro-nav-track {
-  background: var(--mx-orange);
+  background: var(--mx-primary);
 }
 
 .mx-pro-nav-pill input:checked + .mx-pro-nav-track .mx-pro-nav-thumb {
@@ -1444,8 +1442,8 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 }
 
 .mx-pro-nav-pill.is-active {
-  border-color: var(--mx-orange);
-  background: rgba(232, 90, 52, 0.15);
+  border-color: var(--mx-primary);
+  background: color-mix(in srgb, var(--mx-brand-accent) 15%, transparent);
 }
 
 .mx-pro-nav-label {
@@ -1522,7 +1520,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 }
 
 .mx-step-pro-switch input:checked + .mx-step-pro-track {
-  background: var(--mx-orange);
+  background: var(--mx-primary);
 }
 
 .mx-step-pro-switch input:checked + .mx-step-pro-track .mx-step-pro-thumb {
@@ -1541,8 +1539,8 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.08em;
-  background: rgba(232, 90, 52, 0.18);
-  color: var(--mx-orange);
+  background: color-mix(in srgb, var(--mx-brand-accent) 18%, transparent);
+  color: var(--mx-primary);
 }
 
 /* Auto-Rigger Stepper */
@@ -1570,7 +1568,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 
 .mx-step-dot.is-active {
   color: #ffffff;
-  background: var(--mx-orange);
+  background: var(--mx-primary);
 }
 
 .mx-step-dot.is-complete {
@@ -1673,7 +1671,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  border: 3px solid var(--mx-marker-color, #e85a34);
+  border: 3px solid var(--mx-marker-color, var(--mx-brand-accent));
   background: rgba(15, 16, 20, 0.55);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
   display: flex;
@@ -1691,7 +1689,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--mx-marker-color, #e85a34);
+  background: var(--mx-marker-color, var(--mx-brand-accent));
 }
 
 .mx-marker-tag {
@@ -1711,7 +1709,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
   height: 40px;
   border: none;
   border-radius: 4px;
-  background: var(--mx-orange) !important;
+  background: var(--mx-primary) !important;
   color: #ffffff !important;
   font-weight: 800;
   font-size: 13px;
@@ -1719,7 +1717,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 }
 
 .mx-finish-to-studio-btn:hover {
-  background: var(--mx-orange-hover) !important;
+  background: var(--mx-primary-hover) !important;
 }
 
 .mx-finish-to-studio-btn.mx-finish-studio-secondary {
@@ -1792,7 +1790,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
   letter-spacing: 0.08em;
   padding: 2px 6px;
   border-radius: 3px;
-  background: var(--mx-orange);
+  background: var(--mx-primary);
   color: #ffffff;
 }
 
@@ -1866,13 +1864,13 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 }
 
 .mx-btn-primary {
-  background: var(--mx-orange) !important;
-  border: 1px solid var(--mx-orange) !important;
+  background: var(--mx-primary) !important;
+  border: 1px solid var(--mx-primary) !important;
   color: #ffffff !important;
 }
 
 .mx-btn-primary:hover {
-  background: var(--mx-orange-hover) !important;
+  background: var(--mx-primary-hover) !important;
 }
 
 .mx-save-anim-dialog {
@@ -1908,7 +1906,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 }
 
 .mx-btn-primary-inline {
-  background: var(--mx-orange) !important;
+  background: var(--mx-primary) !important;
   color: #ffffff !important;
   border: none !important;
   padding: 6px 14px !important;
@@ -1978,6 +1976,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 
 .mx-ext-preview-host canvas {
   display: block;
+  position: static;
   width: 100% !important;
   height: 100% !important;
 }
@@ -2030,7 +2029,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 }
 
 .mx-ext-clip-row.is-playing {
-  border-color: var(--mx-orange);
+  border-color: var(--mx-primary);
 }
 
 .mx-ext-clip-name-input {

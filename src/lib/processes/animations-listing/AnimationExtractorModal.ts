@@ -161,7 +161,7 @@ export class AnimationExtractorModal {
               <!-- Pane A: Retarget & Save as Native Animations -->
               <div id="mx-ext-pane-library" class="mx-ext-pane">
                 <p class="mx-step-hint">
-                  Map the character's bones onto any Mesh2Motion rig (humanoid or creature) and save the extracted animations permanently in the app.
+                  Map the character's bones onto any RigSmith rig (humanoid or creature) and save the extracted animations permanently in the app.
                 </p>
 
                 <div class="mx-dl-field">

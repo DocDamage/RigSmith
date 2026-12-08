@@ -38,7 +38,7 @@ interface DownloadControlConfig {
 export class DOMUtilities {
   static readonly top_nav_links: TopNavLinksConfig = {
     support_href: 'https://support.mesh2motion.org',
-    github_href: 'https://github.com/scottpetrovic/mesh2motion-app',
+    github_href: 'https://github.com/DocDamage/mesh2motion-app',
     github_icon_src: '../images/github-white-icon.png'
   }
 
@@ -83,13 +83,13 @@ export class DOMUtilities {
     mount.style.gap = '0.25rem'
 
     mount.innerHTML = `
-      <label id="mx-global-pro-pill" class="mx-pro-nav-pill" title="Toggle Pro Mode (reveals advanced Mesh2Motion tools & controls at every step)">
+      <label id="mx-global-pro-pill" class="mx-pro-nav-pill" title="Toggle Pro Mode (reveals advanced RigSmith tools & controls at every step)">
         <input type="checkbox" id="mx-global-pro-toggle" aria-label="Pro Mode" />
         <span class="mx-pro-nav-track" aria-hidden="true"><span class="mx-pro-nav-thumb"></span></span>
         <span class="mx-pro-nav-label">PRO</span>
       </label>
       <span class="mx-offline-badge" title="Running locally offline">OFFLINE</span>
-      <a href="${nav_links.support_href}" id="nav-support-mesh2motion" target="_blank" title="Support Mesh2Motion">💗</a>
+      <a href="${nav_links.support_href}" id="nav-support-mesh2motion" target="_blank" title="Support the upstream Mesh2Motion project">💗</a>
       <a href="${nav_links.github_href}" id="nav-github" target="_blank" title="Source Repository">
         <img src="${nav_links.github_icon_src}" width="20" height="20" alt="GitHub" />
       </a>

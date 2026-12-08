@@ -135,7 +135,7 @@ export interface WorkbenchView {
  */
 export class WorkbenchSession {
   public readonly host: WorkbenchHostAdapter
-  public project: MotionProject = create_default_motion_project('Mesh2Motion Project')
+  public project: MotionProject = create_default_motion_project('RigSmith Project')
   /** Editor of the active character; the others wait in {@link editors}. */
   public editor = create_rig_editor()
   public readonly editors = new Map<string, RigEditorContext>()

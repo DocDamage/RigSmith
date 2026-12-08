@@ -1328,7 +1328,7 @@ div.modal-dialog-body p.survey-thank-you {
   margin-bottom: 0.9rem;
   padding: 0.75rem 0.85rem;
   border: 1px solid var(--mx-border-subtle, #3b3d44);
-  border-left: 3px solid var(--mx-orange, #e85a34);
+  border-left: 3px solid var(--mx-brand-accent, #00b4ff);
   border-radius: 6px;
   background: var(--mx-bg-card, #33353b);
   color: var(--mx-text, #f1f3f5);
@@ -1352,8 +1352,8 @@ div.modal-dialog-body p.survey-thank-you {
   cursor: pointer;
 }
 .m2m-restore-banner-actions .m2m-restore-banner-resume {
-  border-color: var(--mx-orange, #e85a34);
-  background: var(--mx-orange, #e85a34);
+  border-color: var(--mx-primary, #006f9c);
+  background: var(--mx-primary, #006f9c);
   color: #fff;
 }
 .m2m-restore-banner-actions button:disabled { opacity: 0.6; cursor: default; }

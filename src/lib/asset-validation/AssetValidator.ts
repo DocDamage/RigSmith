@@ -281,7 +281,7 @@ export class AssetValidator {
       issues.push({
         severity: 'error',
         code: 'MISSING_RUNTIME_METADATA',
-        message: 'Required Mesh2Motion runtime metadata is missing from export payload.'
+        message: 'Required RigSmith runtime metadata is missing from export payload.'
       })
     }
 

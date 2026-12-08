@@ -123,7 +123,7 @@ export class ProModeManager extends EventTarget {
   /**
    * Renders a reusable per-step Pro toggle pill markup string.
    */
-  public static render_step_pro_toggle_markup (label: string = 'Pro Options', tooltip: string = 'Show advanced Mesh2Motion controls for this step'): string {
+  public static render_step_pro_toggle_markup (label: string = 'Pro Options', tooltip: string = 'Show advanced RigSmith controls for this step'): string {
     return `
       <label class="mx-step-pro-switch" data-tippy-content="${tooltip}" title="${tooltip}">
         <input type="checkbox" class="mx-step-pro-checkbox" aria-label="${label}" />

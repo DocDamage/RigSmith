@@ -280,14 +280,14 @@ export function open_mixamo_download_modal (
         </div>
 
         <div class="mx-dl-pro-divider">
-          ${ProModeManager.render_step_pro_toggle_markup('Pro Export Options', 'Reveal bone naming and Mesh2Motion batch export controls')}
+          ${ProModeManager.render_step_pro_toggle_markup('Pro Export Options', 'Reveal bone naming and RigSmith batch export controls')}
         </div>
 
         <div class="mx-dl-field mx-pro-only">
           <label for="mx-dl-bone-naming">Bone Naming Pattern</label>
           <select id="mx-dl-bone-naming">
             <option value="${BoneNamingStructure.Mixamo}" ${download_settings.bone_naming_structure() === BoneNamingStructure.Mixamo ? 'selected' : ''}>Mixamo (mixamorigHips...)</option>
-            <option value="${BoneNamingStructure.Default}" ${download_settings.bone_naming_structure() === BoneNamingStructure.Default ? 'selected' : ''}>Mesh2Motion Default</option>
+            <option value="${BoneNamingStructure.Default}" ${download_settings.bone_naming_structure() === BoneNamingStructure.Default ? 'selected' : ''}>RigSmith Default</option>
           </select>
         </div>
       </div>

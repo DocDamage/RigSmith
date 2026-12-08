@@ -1,6 +1,6 @@
 # API Guide
 
-Mesh2Motion has a small, read-only JSON API under `/api`, published as static JSON files. It lets other tools and sites find out which rigs are available and which 3D model variations exist for each rig, along with direct URLs to the GLB files and preview images.
+RigSmith has a small, read-only JSON API under `/api`, published as static JSON files. It lets other tools and sites find out which rigs are available and which 3D model variations exist for each rig, along with direct URLs to the GLB files and preview images.
 
 The API is public, needs no authentication, and only supports `GET` requests. Every endpoint is a plain `.json` file.
 

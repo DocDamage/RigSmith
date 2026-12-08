@@ -34,7 +34,7 @@ export interface PortablePackageContents {
  * compiled Three.js + MotionRuntime browser bundle (`player-runtime.js`),
  * versioned project definition, character/weapon/animation GLB assets, replay inputs,
  * and launcher HTML that executes the full grounding, secondary-motion, melee-trace,
- * and combat runtime without the Mesh2Motion editor or any commercial game engine.
+ * and combat runtime without the RigSmith editor or any commercial game engine.
  */
 export class PortablePlayerPackager {
   public static async export_package (
@@ -129,7 +129,7 @@ export class PortablePlayerPackager {
 
   private static build_readme (config: PortableRuntimeConfig): string {
     return [
-      `Mesh2Motion Standalone Playable Package: ${config.projectName}`,
+      `RigSmith Standalone Playable Package: ${config.projectName}`,
       `Schema Version: ${config.schemaVersion} | Runtime Version: ${config.runtimeVersion}`,
       '',
       'IMPORTANT: Serve this directory over HTTP (do not double-click index.html via file://),',
@@ -153,7 +153,7 @@ export class PortablePlayerPackager {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${safeTitle} — Mesh2Motion Standalone Player</title>
+  <title>${safeTitle} — RigSmith Standalone Player</title>
   <style>
     body { margin: 0; font-family: system-ui, sans-serif; background: #12141a; color: #eef2ff; display: grid; grid-template-columns: 1fr 340px; height: 100vh; }
     #stage { position: relative; width: 100%; height: 100%; overflow: hidden; background: radial-gradient(circle at top, #1f2533, #0e1015); }

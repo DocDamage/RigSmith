@@ -118,8 +118,8 @@ export class ImportedAnimationRetargeter {
 
     if (missing_bones.length > 0) {
       throw new IncompatibleSkeletonError(
-        'We couldn\'t match this animation\'s skeleton to the Mesh2Motion human rig.\n' +
-        'Mesh2Motion and Mixamo rigs are supported. Other humanoid rigs work when their bone names are recognizable.\n\n' +
+        'We couldn\'t match this animation\'s skeleton to the RigSmith human rig.\n' +
+        'RigSmith and Mixamo rigs are supported. Other humanoid rigs work when their bone names are recognizable.\n\n' +
         'No match found for: ' + missing_bones.join(', '))
     }
   }

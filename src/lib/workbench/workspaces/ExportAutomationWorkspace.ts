@@ -36,7 +36,7 @@ export class ExportAutomationWorkspace implements WorkspaceController {
             <select id="wb-export-preset" class="m2m-wb-btn">
               <option value="glb-standard" ${this.exportPreset === 'glb-standard' ? 'selected' : ''}>Standard GLB (Baked)</option>
               <option value="fbx-standard" ${this.exportPreset === 'fbx-standard' ? 'selected' : ''}>Standard FBX (Baked)</option>
-              <option value="m2m-project" ${this.exportPreset === 'm2m-project' ? 'selected' : ''}>Mesh2Motion Project (.m2m.zip)</option>
+              <option value="m2m-project" ${this.exportPreset === 'm2m-project' ? 'selected' : ''}>RigSmith Project (.m2m.zip)</option>
               <option value="standalone-player" ${this.exportPreset === 'standalone-player' ? 'selected' : ''}>Standalone Playable Package</option>
             </select>
           </label>

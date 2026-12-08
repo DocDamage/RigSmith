@@ -4,8 +4,8 @@
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Remix - Mixamo Offline Studio</title>
-        <link rel="icon" type="image/png" href="../images/favicon.png"/>
+        <title>Remix | RigSmith</title>
+        <link rel="icon" type="image/png" href="../images/rigsmith-icon.png" />
 
         <!-- Stylesheets-->
         <link href="../styles.css" rel="stylesheet" crossorigin="anonymous" />
@@ -23,8 +23,8 @@
         <nav class="mx-navbar">
             <div class="mx-nav-left">
                 <a id="logo-branding" class="mx-brand" href="/">
-                    <span class="mx-brand-mark">M</span>
-                    <span class="mx-brand-text">MIXAMO</span>
+                    <img class="mx-brand-mark ignore-filters" src="../images/rigsmith-icon.png" width="28" height="28" alt="" />
+                    <span class="mx-brand-text">Rig<span>Smith</span></span>
                 </a>
                 <a class="mx-nav-tab" href="/?tab=characters">Characters</a>
                 <a class="mx-nav-tab" href="/?tab=animations">Animations</a>
@@ -97,7 +97,7 @@
                 <!-- same layout as the Explore page: import button to the left of the download control.
                      CustomAnimationImporter binds to these ids -->
                 <div id="composer-export" class="download-actions-row">
-                    <button class="secondary-button" id="import-animations-button" disabled data-tippy-content="Import GLB or FBX animations. Mesh2Motion rigs are supported, and Mixamo animations can be retargeted onto the Human rig." aria-label="Import GLB or FBX animations. Mesh2Motion rigs are supported, and Mixamo animations can be retargeted onto the Human rig.">
+                    <button class="secondary-button" id="import-animations-button" disabled data-tippy-content="Import GLB or FBX animations. RigSmith rigs are supported, and Mixamo animations can be retargeted onto the Human rig." aria-label="Import GLB or FBX animations. RigSmith rigs are supported, and Mixamo animations can be retargeted onto the Human rig.">
                         <img src="../images/icons/upload.svg" alt="Upload" width="20" height="20" />
                     </button>
                     <input id="import-animations-input" type="file" accept=".glb,.fbx" multiple style="display:none" />

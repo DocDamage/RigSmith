@@ -23,9 +23,9 @@ export function build_openapi_spec (rigs: RigConfigEntry[], base: string): Recor
   return {
     openapi: '3.0.3',
     info: {
-      title: 'Mesh2Motion API',
+      title: 'RigSmith API',
       version: '1.0.0',
-      description: 'Read-only, public API listing the rigs and 3D model variations available in Mesh2Motion, ' +
+      description: 'Read-only, public API listing the rigs and 3D model variations available in RigSmith, ' +
         'with direct URLs to the GLB files and preview images. No authentication. Every endpoint is a static `.json` file.'
     },
     servers: [{ url: base === '' ? '/' : base }],
@@ -136,7 +136,8 @@ export function build_docs_page (): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mesh2Motion API</title>
+  <title>RigSmith API</title>
+  <link rel="icon" type="image/png" href="../images/rigsmith-icon.png">
   <link rel="stylesheet" href="${DOCS_UI_URL}/swagger-ui.css">
 </head>
 <body>

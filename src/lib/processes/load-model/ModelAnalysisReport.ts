@@ -478,7 +478,7 @@ export class ModelAnalysisReport {
 
     return `
       <h3>${snapshot.objects.length} mesh(es) in the file</h3>
-      <p class="model-analysis-note">Transforms come directly from loaded file. For them to work in Mesh2Motion, they are "baked" into the vertices on import. Rotation is in degrees. World scale includes any scale inherited from parent objects.</p>
+      <p class="model-analysis-note">Transforms come directly from loaded file. For them to work in RigSmith, they are "baked" into the vertices on import. Rotation is in degrees. World scale includes any scale inherited from parent objects.</p>
       <ul class="model-analysis-object-list">${cards}</ul>
     `
   }
