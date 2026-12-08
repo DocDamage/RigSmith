@@ -159,6 +159,7 @@ export class MeshAutoOptimizer {
       const original = mesh.geometry
       if (replacements.has(original)) {
         mesh.geometry = replacements.get(original)!
+        report.optimizedMeshes++
         completed++
         options.onProgress?.(completed, eligible.length)
         continue
