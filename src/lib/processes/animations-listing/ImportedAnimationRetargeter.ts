@@ -9,6 +9,7 @@ import { RetargetUtils } from '../../../retarget/RetargetUtils.ts'
 import { type BoneRestTransform } from '../../../retarget/interfaces/BoneRestTransform'
 import { IncompatibleSkeletonError } from './AnimationImportErrors.ts'
 import { calibrate_imported_limb_axes, imported_humanoid_configs } from './ImportedHumanoidChains.ts'
+import { measure_joint_hinges, pose_source_like_target } from './SourceRestPose.ts'
 import { type SoleSamples } from './FootGrounding.ts'
 
 /**
@@ -20,13 +21,13 @@ import { type SoleSamples } from './FootGrounding.ts'
  * and swing-twist retargeting are shared with the retarget page; only the direction differs.
  */
 export class ImportedAnimationRetargeter {
-  public static readonly revision = 3
+  public static readonly revision = 4
   // chains that have to map completely before a retarget is worth showing. Without
   // these the character would be missing a limb or its hips
   private static readonly REQUIRED_CHAINS: string[] = ['pelvis', 'armL', 'armR', 'legL', 'legR']
 
   private readonly source_skeleton: Skeleton
-  private readonly source_rest_transforms = new Map<Object3D, BoneRestTransform>()
+  private readonly source_file_pose = new Map<Object3D, BoneRestTransform>()
   private readonly source_config: Record<string, string[]>
 
   private readonly target_skinned_mesh: SkinnedMesh
@@ -50,10 +51,10 @@ export class ImportedAnimationRetargeter {
     this.target_config = target_config
     this.mapping_type = mapping_type
 
-    // the file was just loaded and nothing has played on it, so its bones are at rest
+    // the file was just loaded and nothing has played on it, so its bones hold the file's own pose
     for (const bone of source_skeleton.bones) {
-      for (let node: Object3D | null = bone; node !== null && !this.source_rest_transforms.has(node); node = node.parent) {
-        this.source_rest_transforms.set(node, {
+      for (let node: Object3D | null = bone; node !== null && !this.source_file_pose.has(node); node = node.parent) {
+        this.source_file_pose.set(node, {
           position: node.position.clone(), quaternion: node.quaternion.clone(), scale: node.scale.clone()
         })
         if (node === source_scene) break
@@ -105,21 +106,19 @@ export class ImportedAnimationRetargeter {
    *          in the final skeleton's space, so skeleton scale must not be applied again
    */
   public retarget (clip: AnimationClip, clip_name: string): AnimationClip {
-    // a previous clip leaves the source bones mid-animation. Bones the next clip never
-    // touches would keep that pose, and the rig has to be built from rest anyway
-    this.source_rest_transforms.forEach((rest, node) => {
-      node.position.copy(rest.position)
-      node.quaternion.copy(rest.quaternion)
-      node.scale.copy(rest.scale)
-    })
-    this.source_scene.updateMatrixWorld(true)
-
-    const source_rig: Rig = new Rig(this.source_skeleton).fromConfig(this.source_config)
+    // a previous clip leaves the source bones mid-animation
+    this.restore_source_pose()
 
     // baking poses the target skeleton, so work on a detached copy of ours
     const target_skeleton: Skeleton = RetargetUtils.clone_skeleton(
       this.target_skinned_mesh.skeleton, this.target_rest_transforms)
     const target_rig: Rig = new Rig(target_skeleton).fromConfig(this.target_config)
+
+    // the file's pose is usually its first frame. Measure motion from our bind pose instead
+    const hinges = measure_joint_hinges(this.source_scene, clip, this.source_skeleton.bones, this.source_config)
+    this.restore_source_pose()
+    pose_source_like_target(this.source_skeleton.bones, this.source_config, target_skeleton.bones, this.target_config, hinges)
+    const source_rig: Rig = new Rig(this.source_skeleton).fromConfig(this.source_config)
     calibrate_imported_limb_axes(source_rig)
     calibrate_imported_limb_axes(target_rig)
 
@@ -135,7 +134,19 @@ export class ImportedAnimationRetargeter {
           contact_tolerance: source_ground.standing_hip_height * 0.08
         }
       : undefined
+
+    // bones the clip never keys stay where the file put them
+    this.restore_source_pose()
     return HumanClipRetargeter.retarget(clip, source_rig, target_rig, { clip_name, pelvis_ground_reference, source_root: this.source_scene })
+  }
+
+  private restore_source_pose (): void {
+    this.source_file_pose.forEach((pose, node) => {
+      node.position.copy(pose.position)
+      node.quaternion.copy(pose.quaternion)
+      node.scale.copy(pose.scale)
+    })
+    this.source_scene.updateMatrixWorld(true)
   }
 
   private static measure_ground_reference (rig: Rig, soles: SoleSamples = []): {
