@@ -40,6 +40,8 @@ export class StepLoadModel extends EventTarget {
   // diagnostic snapshot of what the file contained vs. what import produced
   private import_analysis: ModelImportAnalysis | null = null
   private mesh_optimization_report: MeshAutoOptimizationReport | null = null
+  private mesh_optimization_controller: AbortController | null = null
+  private skip_mesh_auto_optimization_once = false
   private readonly mesh_optimization_busy = new BusyIndicator('Optimizing dense mesh for rigging…')
 
   // there can be multiple objects in a model, so store them in a list
@@ -280,6 +282,7 @@ export class StepLoadModel extends EventTarget {
 
   public load_model_file (model_file_path: string | ArrayBuffer | null, file_extension: string,
     is_reference_model: boolean = false): void {
+    this.mesh_optimization_controller?.abort()
     this.is_reference_model = is_reference_model
 
     // only the FBX loader can flag this, so clear it here or a previous broken FBX
@@ -429,10 +432,15 @@ export class StepLoadModel extends EventTarget {
     // Optimize only dense unrigged user uploads, before generating skin weights.
     // Already-rigged characters and reference rigs must remain untouched.
     this.mesh_optimization_report = null
-    if (!this.is_reference_model && imported_snapshot.skinned_mesh_count === 0) {
+    const skipOptimization = this.skip_mesh_auto_optimization_once
+    this.skip_mesh_auto_optimization_once = false
+    if (!this.is_reference_model && !skipOptimization && imported_snapshot.skinned_mesh_count === 0) {
+      const controller = new AbortController()
+      this.mesh_optimization_controller = controller
       this.mesh_optimization_busy.set_visible(true)
       try {
-        const report = await MeshAutoOptimizer.optimize_scene(clean_scene_with_only_models)
+        const report = await MeshAutoOptimizer.optimize_scene(clean_scene_with_only_models, { signal: controller.signal })
+        if (controller.signal.aborted) return
         this.mesh_optimization_report = report
         if (report.optimizedMeshes > 0) {
           console.info('RigSmith auto-optimized imported mesh:',
@@ -442,7 +450,10 @@ export class StepLoadModel extends EventTarget {
           console.warn('Some mesh parts could not be safely optimized:', report.skipped)
         }
       } finally {
-        this.mesh_optimization_busy.set_visible(false)
+        if (this.mesh_optimization_controller === controller) {
+          this.mesh_optimization_controller = null
+          this.mesh_optimization_busy.set_visible(false)
+        }
       }
     }
 
@@ -483,8 +494,52 @@ export class StepLoadModel extends EventTarget {
     console.log('final mesh data should be prepared at this point', this.final_mesh_data)
 
     this.import_analysis = this.build_import_analysis(imported_snapshot, this.final_mesh_data)
+    this.show_mesh_optimization_status()
 
     this.dispatchEvent(new CustomEvent('modelLoaded'))
+  }
+
+  /**
+   * Basic and Pro share one unobtrusive result notice. The initial source upload
+   * stays available so an automatic reduction can be reverted without data loss.
+   */
+  private show_mesh_optimization_status (): void {
+    const host = this.ui.dom_load_model_tools
+    if (host === null || typeof document === 'undefined') return
+    document.getElementById('rigsmith-auto-mesh-notice')?.remove()
+    const report = this.mesh_optimization_report
+    if (report === null || (report.beforeTriangles < 75_000 && report.optimizedMeshes === 0)) return
+
+    const notice = document.createElement('div')
+    notice.id = 'rigsmith-auto-mesh-notice'
+    notice.setAttribute('role', 'status')
+    notice.setAttribute('aria-live', 'polite')
+    notice.style.cssText = 'padding:10px;margin:8px 0;border-radius:8px;border:1px solid #54748b;background:#1a2732;color:#e9f2f7;font-size:12px;line-height:1.5'
+    const headline = document.createElement('strong')
+    headline.textContent = report.optimizedMeshes > 0 ? 'Dense model optimized for rigging' : 'Dense model detected'
+    const summary = document.createElement('div')
+    summary.textContent = report.beforeTriangles.toLocaleString() + ' → ' +
+      report.afterTriangles.toLocaleString() + ' triangles; ' +
+      report.optimizedMeshes + ' mesh(es) reduced.'
+    notice.append(headline, summary)
+    if (report.skipped.length > 0) {
+      const reasons = document.createElement('div')
+      reasons.textContent = 'Protected / skipped: ' + report.skipped.slice(0, 3).join('; ')
+      notice.append(reasons)
+    }
+    if (report.optimizedMeshes > 0 && this.model_source?.kind === 'file') {
+      const source = this.model_source
+      const revert = document.createElement('button')
+      revert.type = 'button'
+      revert.textContent = 'Use original geometry instead'
+      revert.style.cssText = 'margin-top:5px;padding:5px 8px;cursor:pointer'
+      revert.addEventListener('click', () => {
+        this.skip_mesh_auto_optimization_once = true
+        this.load_model_source(source)
+      })
+      notice.append(revert)
+    }
+    host.appendChild(notice)
   }
 
   private build_import_analysis (imported_snapshot: SceneSnapshot, processed_scene: Scene | Group): ModelImportAnalysis {
