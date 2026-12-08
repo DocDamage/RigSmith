@@ -1092,6 +1092,24 @@ body.mx-studio-body .mx-param-num-wrap input[type="number"] {
   transform: none !important;
 }
 
+.mx-animation-pack-filter {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--mx-border);
+  border-radius: 6px;
+  background: var(--mx-bg-card);
+  color: var(--mx-text);
+  font: inherit;
+}
+
+.mx-animation-folder-status:not(:empty) {
+  color: var(--mx-text);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 /* Download Settings Popover inside Right Inspector */
 body.mx-studio-body .download-settings-panel {
   top: calc(100% + 6px);
@@ -1759,6 +1777,9 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 }
 
 .mx-joint-magnifier canvas {
+  position: absolute;
+  inset: 0;
+  z-index: auto;
   display: block;
   width: 100%;
   height: 100%;

@@ -112,6 +112,10 @@
                                 </button>
                             </div>
 
+                            <select id="animation-pack-filter" class="mx-animation-pack-filter" aria-label="Animation pack" hidden>
+                                <option value="">All packs</option>
+                            </select>
+
                             <div class="mx-anim-toolbar">
                                 <div class="mx-anim-toolbar-left mx-pro-only">
                                     <div class="pill-switch-group" aria-label="Animation view mode" style="margin: 0;">
@@ -209,6 +213,12 @@
                     <span>Add Native Animation</span>
                 </button>
                 <input id="import-animations-input" type="file" accept=".glb,.fbx,.gltf,.zip" multiple style="display:none" />
+                <button type="button" class="secondary-button mx-import-anim-btn" id="import-animation-folder-button">
+                    <img src="images/icons/upload.svg" alt="" width="14" height="14" />
+                    <span>Import Animation Folder</span>
+                </button>
+                <input id="import-animation-folder-input" type="file" webkitdirectory multiple hidden />
+                <div id="import-animation-folder-status" class="mx-animation-folder-status" role="status" aria-live="polite"></div>
 
                 <button type="button" class="secondary-button mx-import-anim-btn" id="mx-extract-animations-btn"
                     title="Extract animations from any humanoid or creature character (.FBX, .GLB, .GLTF, .ZIP)">

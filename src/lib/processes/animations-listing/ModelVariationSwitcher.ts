@@ -8,6 +8,7 @@ import { type RigConfigEntry } from '../../interfaces/RigConfigEntry'
 import { type SkeletonType } from '../../enums/SkeletonType'
 import { VariationLicenseCatalog } from '../../VariationLicenseInfo'
 import { RiggedCharacterStore, type SavedCustomCharacterRecord } from '../../RiggedCharacterStore'
+import { inherit_automatic_skin_metadata } from '../../solvers/HumanoidSkinRepair'
 
 /**
  * Manages the model variation list in the Explore page's left sidebar.
@@ -224,6 +225,7 @@ export class ModelVariationSwitcher extends EventTarget {
       const skinned_meshes: SkinnedMesh[] = []
       gltf.scene.traverse((child) => {
         if (child instanceof SkinnedMesh) {
+          inherit_automatic_skin_metadata(child)
           child.castShadow = true
           child.receiveShadow = true
           skinned_meshes.push(child)
@@ -239,6 +241,7 @@ export class ModelVariationSwitcher extends EventTarget {
           expandArms: record.expand_arms ?? 0,
           pelvis_position_scale: 1.0,
           skeleton_scale: record.skeleton_scale,
+          fit_humanoid: true,
           display_name: record.name
         }
       }))

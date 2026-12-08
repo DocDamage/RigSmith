@@ -3,6 +3,7 @@ import { defineConfig } from 'vite'
 import glsl from 'vite-plugin-glsl' // allows us to use external shaders files to be imported into our materials
 import { static_api_plugin } from './src/api/vite-plugin-static-api'
 import { standalone_player_plugin } from './src/player/vite-plugin-standalone-player'
+import { unreal_animation_import_plugin } from './src/api/vite-plugin-unreal-animations'
 
 const is_code_sandbox = 'SANDBOX_URL' in process.env || 'CODESANDBOX_HOST' in process.env
 
@@ -64,6 +65,7 @@ export default defineConfig({
   plugins:
     [
       standalone_player_plugin(),
+      unreal_animation_import_plugin(),
       glsl(),
       // static JSON API under /api. M2M_API_BASE_URL sets the URL prefix inside the JSON (empty = root-relative)
       static_api_plugin(process.env.M2M_API_BASE_URL ?? '')

@@ -1,12 +1,18 @@
-import {
-  Vector3, Raycaster, type Bone, Mesh,
-  MeshBasicMaterial, DoubleSide,
-  type BufferGeometry
-} from 'three'
+import { MathUtils, Vector3, type Bone, type BufferGeometry } from 'three'
 
 import { Utility } from '../Utilities.js'
 import { SkeletonType } from '../enums/SkeletonType.js'
-import { RigConfig } from '../RigConfig.js'
+
+interface HipBlend {
+  left: number
+  right: number
+  spine: number
+  upper_thigh_y: number
+  lower_thigh_y: number
+  lower_spine_y: number
+  upper_spine_y: number
+  side_blend: number
+}
 
 /**
  * Handles the core bone-to-vertex weight calculation logic.
@@ -20,7 +26,9 @@ export class WeightCalculator {
 
   private cached_median_child_bone_positions: Vector3[] = []
   private readonly bone_object_to_index = new Map<Bone, number>()
-  private distance_to_bottom_of_position_tracking_bone: number = 0
+  private pelvis_index = -1
+  private pelvis_min_y = -Infinity
+  private hip_blend: HipBlend | null = null
 
   // each index will be a bone index. the value will be a list of vertex indices that belong to that bone
   private readonly bones_vertex_segmentation: number[][] = []
@@ -52,7 +60,7 @@ export class WeightCalculator {
       }
     })
 
-    this.distance_to_bottom_of_position_tracking_bone = this.calculate_distance_to_bottom_of_position_tracking_bone()
+    if (this.skeleton_type === SkeletonType.Human) this.cache_pelvis_boundary()
   }
 
   public get_cached_median_child_bone_positions (): Vector3[] {
@@ -71,23 +79,14 @@ export class WeightCalculator {
       let closest_bone_distance: number = 1000 // arbitrary large number to start with
       let closest_bone_index: number = 0
 
-      this.bones.forEach((bone, idx) => {
+      this.bones.forEach((_, idx) => {
         // Skip the root bone (global transform only) and leaf/orientation bones.
         // See skipped_bone_indices, computed once in initialize_caches.
         if (this.skipped_bone_indices.has(idx)) {
           return
         }
 
-        // hip bones should have custom logic for distance. If the distance is too far away we should ignore it
-        // This will help with hips when left/right legs could be closer than knee bones
-        if (this.skeleton_type === SkeletonType.Human &&
-          (bone.name.includes('hips') || bone.name.includes('pelvis'))) {
-          // if the intersection point is lower than the vertex position, that means the vertex is below
-          // the hips area, and is part of the left or right leg...ignore that result
-          if (this.distance_to_bottom_of_position_tracking_bone !== null && this.distance_to_bottom_of_position_tracking_bone < vertex_position.y) {
-            return// this vertex is below our crotch area, so it cannot be part of our hips
-          }
-        }
+        if (idx === this.pelvis_index && vertex_position.y < this.pelvis_min_y) return
 
         const distance: number = this.cached_median_child_bone_positions[idx].distanceTo(vertex_position)
         if (distance < closest_bone_distance) {
@@ -99,63 +98,79 @@ export class WeightCalculator {
       this.bones_vertex_segmentation[closest_bone_index] ??= [] // Initialize the array if it doesn't exist
       this.bones_vertex_segmentation[closest_bone_index].push(i)
 
+      if (this.blend_hips(vertex_position, closest_bone_index, skin_indices, skin_weights)) continue
+
       // assign to final weights. closest bone is always 100% weight
       skin_indices.push(closest_bone_index, 0, 0, 0)
       skin_weights.push(1.0, 0, 0, 0)
     }
   }
 
-  // every vertex checks to see if it is below the hips area,
-  // so do this calculation once and cache it for the lookup later
-  private calculate_distance_to_bottom_of_position_tracking_bone (): number {
+  private cache_pelvis_boundary (): void {
+    this.pelvis_index = this.bones.findIndex(bone => bone.name === 'pelvis')
+    if (this.pelvis_index === -1) return
 
-    const position_tracking_bone_name: string = RigConfig.by_skeleton_type(this.skeleton_type as SkeletonType)?.position_tracking_bone_name || 'UNKNOWN POSITION BONE'
+    const left = this.bones.find(bone => bone.name === 'thigh_l')
+    const right = this.bones.find(bone => bone.name === 'thigh_r')
+    if (left === undefined || right === undefined) return
 
-    const position_tracking_bone_object: Bone | undefined = this.bones.find(b => {
-      const name = b.name.toLowerCase()
-      return name.includes(position_tracking_bone_name.toLowerCase())
-    })
+    const left_hip = left.getWorldPosition(new Vector3())
+    const right_hip = right.getWorldPosition(new Vector3())
+    const left_knee = Utility.primary_child_bone(left)?.getWorldPosition(new Vector3())
+    const right_knee = Utility.primary_child_bone(right)?.getWorldPosition(new Vector3())
+    // The body and separate clothing meshes use the same fitted joints.
+    this.pelvis_min_y = (MathUtils.lerp(left_hip.y, left_knee?.y ?? left_hip.y, 0.2) +
+      MathUtils.lerp(right_hip.y, right_knee?.y ?? right_hip.y, 0.2)) / 2
 
-    if (position_tracking_bone_object === undefined) { 
-        throw new Error('Position tracking bone not found')
+    const spine = this.bones.find(bone => bone.name === 'spine_01')
+    if (spine === undefined || left_knee === undefined || right_knee === undefined) return
+    const thigh_length = (left_hip.distanceTo(left_knee) + right_hip.distanceTo(right_knee)) / 2
+    const hip_y = (left_hip.y + right_hip.y) / 2
+    const pelvis_y = this.bones[this.pelvis_index].getWorldPosition(new Vector3()).y
+    const spine_y = spine.getWorldPosition(new Vector3()).y
+    const waist_height = spine_y - pelvis_y
+    const hip_width = left_hip.distanceTo(right_hip)
+    const lower_thigh_y = hip_y - thigh_length * 0.5
+    const upper_thigh_y = Math.min(pelvis_y, hip_y + thigh_length * 0.16)
+    if (waist_height <= 0 || hip_width <= 0 || upper_thigh_y <= lower_thigh_y) return
+
+    this.hip_blend = {
+      left: this.bone_object_to_index.get(left)!,
+      right: this.bone_object_to_index.get(right)!,
+      spine: this.bone_object_to_index.get(spine)!,
+      lower_thigh_y,
+      upper_thigh_y,
+      lower_spine_y: pelvis_y + waist_height * 0.25,
+      upper_spine_y: spine_y + waist_height * 0.25,
+      side_blend: hip_width * 0.45
     }
-
-    const intesection_point: Vector3 | null = this.cast_intersection_ray_down_from_bone(position_tracking_bone_object)
-
-    // get the distance from the bone point to the intersection point
-    const bone_index = this.bones.findIndex(b => b === position_tracking_bone_object)
-    const bone_position: Vector3 = this.cached_median_child_bone_positions[bone_index]
-
-    let distance_to_bottom: number = intesection_point?.distanceTo(bone_position) ?? 0
-    distance_to_bottom *= 1.1 // buffer zone to make sure to include vertices at intersection
-
-    return distance_to_bottom
   }
 
-  private cast_intersection_ray_down_from_bone (bone: Bone): Vector3 | null {
-    const raycaster = new Raycaster()
+  private blend_hips (vertex: Vector3, closest: number, indices: number[], weights: number[]): boolean {
+    const blend = this.hip_blend
+    if (blend === null || vertex.y <= blend.lower_thigh_y || vertex.y >= blend.upper_spine_y) return false
+    if (closest !== this.pelvis_index && closest !== blend.left && closest !== blend.right && closest !== blend.spine) return false
 
-    // Set the ray's origin to the bone's world position
-    const bone_index = this.bones.findIndex(b => b === bone)
-    const bone_position = this.cached_median_child_bone_positions[bone_index]
+    // Blend over anatomical distances so a densely triangulated waist gets the same
+    // transition as a coarse mesh. The two thighs can share influence at the inseam.
+    const pelvis_from_legs = MathUtils.smoothstep(vertex.y, blend.lower_thigh_y, blend.upper_thigh_y)
+    const spine_weight = MathUtils.smoothstep(vertex.y, blend.lower_spine_y, blend.upper_spine_y)
+    const thigh_weight = 1 - pelvis_from_legs
+    const right_distance = vertex.distanceTo(this.cached_median_child_bone_positions[blend.right])
+    const left_distance = vertex.distanceTo(this.cached_median_child_bone_positions[blend.left])
+    const side_range = blend.side_blend * pelvis_from_legs
+    const left_share = MathUtils.smoothstep(right_distance - left_distance, -side_range, side_range)
 
-    // Direction is straight down to find the pevlis "gap"
-    raycaster.set(bone_position, new Vector3(0, -1, 0))
-
-    // Create a temporary mesh from this.geometry for raycasting
-    const temp_mesh = new Mesh(this.geometry, new MeshBasicMaterial())
-    temp_mesh.material.side = DoubleSide // DoubleSide is a THREE.js constant
-
-    // Perform the intersection test
-    const recursive_check_child_objects: boolean = false
-    const intersections = raycaster.intersectObject(temp_mesh, recursive_check_child_objects)
-
-    if (intersections.length > 0) {
-      // Return the position of the first intersection
-      return intersections[0].point
+    const influences = [
+      { bone: this.pelvis_index, weight: pelvis_from_legs - spine_weight },
+      { bone: blend.left, weight: thigh_weight * left_share },
+      { bone: blend.right, weight: thigh_weight * (1 - left_share) },
+      { bone: blend.spine, weight: spine_weight }
+    ].sort((a, b) => b.weight - a.weight)
+    for (const { bone, weight } of influences) {
+      indices.push(weight > 0 ? bone : 0)
+      weights.push(weight)
     }
-
-    // Return null if no intersection is found
-    return null
+    return true
   }
 }

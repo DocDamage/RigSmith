@@ -47,8 +47,6 @@ export class MixamoMarkerOverlay {
   private mesh_bounds: Box3 = new Box3()
   private mesh_root: Object3D | null = null
   private drag: MarkerDrag | null = null
-  private selected_key: MarkerKey | null = null
-  private hovered_key: MarkerKey | null = null
   private symmetry_enabled: boolean = true
   private visible: boolean = false
   private orbit_controls: OrbitControls | undefined
@@ -105,6 +103,7 @@ export class MixamoMarkerOverlay {
     }
 
     this.markers = MixamoMarkerRigSolver.default_markers_from_bounds(this.mesh_bounds)
+    MixamoMarkerRigSolver.refine_default_arm_markers(mesh_root, this.mesh_bounds, this.markers)
 
     // If a skeleton is already positioned, sync markers if needed on reset only when requested
     if (existing_skeleton !== undefined && existing_skeleton.bones.length > 0) {
@@ -118,6 +117,7 @@ export class MixamoMarkerOverlay {
       this.mesh_bounds = new Box3().setFromObject(this.mesh_root)
     }
     this.markers = MixamoMarkerRigSolver.default_markers_from_bounds(this.mesh_bounds)
+    if (this.mesh_root !== null) MixamoMarkerRigSolver.refine_default_arm_markers(this.mesh_root, this.mesh_bounds, this.markers)
     if (skeleton !== undefined) {
       this.apply_to_skeleton(skeleton)
     }
@@ -126,8 +126,6 @@ export class MixamoMarkerOverlay {
 
   public clear_markers (): void {
     this.end_drag()
-    this.selected_key = null
-    this.hovered_key = null
     this.markers = null
   }
 
@@ -199,10 +197,7 @@ export class MixamoMarkerOverlay {
   }
 
   public set_visible (visible: boolean): void {
-    if (!visible) {
-      this.end_drag()
-      this.hovered_key = null
-    }
+    if (!visible) this.end_drag()
     this.visible = visible
     this.container.hidden = !visible
     if (visible) {
@@ -215,9 +210,8 @@ export class MixamoMarkerOverlay {
   }
 
   public magnifier_target (): Vector2 | null {
-    const key = this.drag?.key ?? this.hovered_key ?? this.selected_key
-    if (!this.visible || this.markers === null || key === null) return null
-    return project_joint_to_client(this.markers[key], this.camera, this.canvas.getBoundingClientRect())
+    if (!this.visible || this.markers === null || this.drag === null) return null
+    return project_joint_to_client(this.markers[this.drag.key], this.camera, this.canvas.getBoundingClientRect())
   }
 
   public update_screen_positions (): void {
@@ -250,13 +244,6 @@ export class MixamoMarkerOverlay {
       pin.style.setProperty('--mx-marker-color', desc.color)
       pin.setAttribute('aria-label', `Move ${desc.label} marker`)
       pin.innerHTML = '<span class="mx-marker-ring"><span class="mx-marker-dot"></span></span>'
-      pin.addEventListener('pointerenter', (event) => {
-        if (event.pointerType !== 'touch') this.hovered_key = desc.key
-      })
-      pin.addEventListener('pointerleave', () => {
-        if (this.hovered_key === desc.key) this.hovered_key = null
-      })
-      pin.addEventListener('focus', () => { this.selected_key = desc.key })
       pin.addEventListener('keydown', (event) => this.nudge_marker(event, desc.key))
       pin.addEventListener('lostpointercapture', (event) => {
         if (event.pointerId === this.drag?.pointer_id) this.end_drag()
@@ -273,7 +260,6 @@ export class MixamoMarkerOverlay {
           key: desc.key, pointer_id: event.pointerId, start: pointer,
           offset: origin.sub(pointer), orbit_enabled: this.orbit_controls?.enabled ?? false, moved: false
         }
-        this.selected_key = desc.key
         pin.focus({ preventScroll: true })
         pin.classList.add('is-dragging')
         this.on_drag_state?.(true)
@@ -336,7 +322,6 @@ export class MixamoMarkerOverlay {
     point.addScaledVector(new Vector2(...offset), event.shiftKey ? 5 : 1)
     const next = this.raycast_marker_position(point, current, false)
     if (next === null) return
-    this.selected_key = key
     this.on_drag_state?.(true)
     this.move_marker(key, next)
     this.on_drag_state?.(false)

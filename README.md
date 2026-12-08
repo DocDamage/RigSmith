@@ -12,6 +12,12 @@ Open **Quick Start** to choose a task, try a bundled example, or continue a proj
 
 Browse built-in characters and creature rigs, or bring a character you rigged yourself. Search and preview clips, adjust playback, attach props to either hand, and animate or export the character. Pro mode adds batch export, bone-naming options, and animation extraction from imported humanoid and creature rigs.
 
+Choose **Import Animation Folder** in Animation Studio to scan a folder and its subfolders for FBX, GLB, glTF, and ZIP files. RigSmith saves usable clips to the active rig's library and groups them by source pack, subfolder, or shared action names. Use **All packs** to browse a specific group. For glTF, keep its companion files in the same folder tree.
+
+RigSmith fits imported humanoid motion to the active character's bind pose and limb proportions. It uses the source clip's foot clearance to ground floor contacts while preserving the original vertical travel. Saved imports retain the original skeleton and keyframes so RigSmith can refit them when you change characters. If an older saved clip has only its baked motion, import its source once to enable refitting.
+
+To import raw Unreal animation assets, open RigSmith locally with `npm run dev -- --host 127.0.0.1`. Select a folder containing the `.uasset` animation sequences and their source skeletons, along with any companion package files. RigSmith converts them on your computer using a standalone decoder, with no Unreal Engine installation. The first conversion may need the .NET SDK and network access to build the decoder. The hosted app supports the standard animation formats listed above.
+
 ![Character library with creature rig filters and a 3D preview](docs/screenshots/character-library.webp)
 
 ![Animation Studio playing a selected clip with playback controls and export options](docs/screenshots/animation-studio.webp)

@@ -57,6 +57,7 @@ export class Pose {
 
   fromSkeleton (skel: THREE.Skeleton): void {
     this.nameIdx.clear()
+    const joints_by_bone = new Map<THREE.Object3D, Joint>()
 
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     let j: Joint
@@ -72,15 +73,13 @@ export class Pose {
       // Assign joint before parent-child linking so parent lookup never hits undefined
       this.joints[i] = j
 
-      // Link up parent-child relationshop
-      if (b.parent !== null && (b.parent as THREE.Bone).isBone === true) {
-        const name_index: number | undefined = this.nameIdx.get(b.parent.name)
-
-        if (name_index !== undefined) {
-          j.pindex = name_index
-          this.joints[j.pindex].children.push(j.index)
-        }
+      // Duplicate names occur in imported rigs. Follow the real hierarchy.
+      const parent = b.parent === null ? undefined : joints_by_bone.get(b.parent)
+      if (parent !== undefined) {
+        j.pindex = parent.index
+        parent.children.push(j.index)
       }
+      joints_by_bone.set(b, j)
     }
 
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -173,7 +173,7 @@ export class BoneAutoMapper {
   private static create_bone_metadata (bones: Bone[]): BoneMetadata[] {
     const bone_records: RawBoneRecord[] = bones.map(bone => ({
       name: bone.name,
-      parent_name: bone.parent !== null ? bone.parent.name : null
+      parent_name: bone.parent?.type === 'Bone' ? bone.parent.name : null
     }))
 
     return BoneChainResolver.build_metadata(bone_records)

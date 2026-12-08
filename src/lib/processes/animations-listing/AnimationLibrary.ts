@@ -1,3 +1,4 @@
+import { AnimationClip, type SkinnedMesh } from 'three'
 import { type SkeletonType } from '../../enums/SkeletonType.ts'
 import { RigConfig } from '../../RigConfig.ts'
 import { type AnimationLoader } from './AnimationLoader.ts'
@@ -6,6 +7,9 @@ import { SavedNativeAnimationsStore } from './SavedNativeAnimationsStore.ts'
 import { type AnimationEntry } from './interfaces/AnimationEntry.ts'
 import { type TransformedAnimationClipPair } from './interfaces/TransformedAnimationClipPair.ts'
 import { type AnimationLibraryLoadProgress } from './interfaces/AnimationLibraryLoadProgress'
+import { ImportedAnimationRetargeter } from './ImportedAnimationRetargeter.ts'
+import { restore_imported_rig } from './ImportedMotionSource.ts'
+import { type SoleSamples } from './FootGrounding.ts'
 
 /**
  * Every animation available for the current rig. Library animations are listed from the
@@ -23,6 +27,10 @@ export class AnimationLibrary extends EventTarget {
   private active_skeleton_type: SkeletonType | null = null
   private skeleton_scale: number = 1.0
   private custom_import_count: number = 0
+  private humanoid_target: SkinnedMesh | undefined
+  private soles?: SoleSamples
+  private fit_generation = 0
+  private readonly fitted_clips = new WeakMap<TransformedAnimationClipPair, number>()
   private display_transform: (clip_pairs: TransformedAnimationClipPair[]) => void = () => {}
 
   constructor (private readonly animation_loader: AnimationLoader) {
@@ -78,9 +86,11 @@ export class AnimationLibrary extends EventTarget {
       const clip_pair: TransformedAnimationClipPair = {
         original_animation_clip: original_clip,
         display_animation_clip: display_clip,
+        imported_motion: record.imported_motion,
         metadata: {
           source_type: 'saved-native',
           tags: record.tags,
+          pack: record.pack,
           saved_id: record.id,
           preview_frames: record.preview_frames
         }
@@ -133,6 +143,29 @@ export class AnimationLibrary extends EventTarget {
     this.display_transform = transform
   }
 
+  public set_humanoid_target (mesh: SkinnedMesh | undefined, soles?: SoleSamples): void {
+    if (mesh === this.humanoid_target && soles === this.soles) return
+    this.humanoid_target = mesh
+    this.soles = soles
+    this.fit_generation++
+  }
+
+  /** Imported motions are baked lazily against the active character on playback or export. */
+  public fit_for_active_character (entry: AnimationEntry): void {
+    const pair = entry.clip_pair
+    const source = pair?.imported_motion
+    if (pair === null || source === undefined || this.humanoid_target === undefined ||
+        this.fitted_clips.get(pair) === this.fit_generation) return
+
+    const retargeter = ImportedAnimationRetargeter.create(restore_imported_rig(source.rig), this.humanoid_target, this.soles)
+    const baked = retargeter.retarget(AnimationClip.parse(source.clip), entry.name)
+    const fitted = this.animation_loader.process_loaded_animations([baked], 1, pair.metadata)[0]
+    pair.original_animation_clip = fitted.original_animation_clip
+    pair.display_animation_clip = fitted.display_animation_clip
+    this.display_transform([pair])
+    this.fitted_clips.set(pair, this.fit_generation)
+  }
+
   /**
    * Resets every loaded display clip to its original clip, then re-applies the display transform.
    * Call this whenever a setting used by the display transform changes.
@@ -166,6 +199,8 @@ export class AnimationLibrary extends EventTarget {
 
     // the loader hands back display clips that are untransformed copies of the original
     this.display_transform(clip_pairs)
+    const imported_ids = new Set(new_entries.map(entry => entry.id))
+    this.entries = this.entries.filter(entry => !imported_ids.has(entry.id))
     this.entries.push(...new_entries)
     this.sort_entries()
     return new_entries
@@ -182,6 +217,7 @@ export class AnimationLibrary extends EventTarget {
     }
 
     if (entry.state === 'loaded') {
+      this.fit_for_active_character(entry)
       return entry
     }
 

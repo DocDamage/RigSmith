@@ -35,8 +35,8 @@ export class WeightSmoother {
    * - Other boundaries get standard single-ring 50/50 blending
    */
   public smooth_bone_weight_boundaries (skin_indices: number[], skin_weights: number[]): void {
-    const adjacency = this.build_vertex_adjacency()
     const position_to_indices = this.build_position_map()
+    const adjacency = this.build_vertex_adjacency(position_to_indices)
 
     // Pass 1: Identify all boundary vertex pairs and classify them
     const boundary_pairs = this.find_boundary_pairs(skin_indices, skin_weights, adjacency)
@@ -369,18 +369,27 @@ export class WeightSmoother {
   }
 
   /**
-   * Builds a spatial adjacency map for the mesh vertices using geometry's index (faces).
+   * Builds the adjacency map from either indexed or sequential triangle corners.
    * Returns an array of Sets, where each Set contains the indices of neighboring vertices.
    */
-  private build_vertex_adjacency (): Array<Set<number>> {
+  private build_vertex_adjacency (position_to_indices: Map<string, number[]>): Array<Set<number>> {
     const vertex_count = this.geometry_vertex_count()
     const adjacency: Array<Set<number>> = Array.from({ length: vertex_count }, () => new Set<number>())
 
     const index_attribute: BufferAttribute | null = this.geometry.index
-    if (index_attribute === null) return adjacency
+    let indices: ArrayLike<number>
+    if (index_attribute === null) {
+      // Unindexed triangles repeat shared corners. Join them by position for smoothing.
+      const representatives = new Uint32Array(vertex_count)
+      for (const shared of position_to_indices.values()) {
+        for (const index of shared) representatives[index] = shared[0]
+      }
+      indices = representatives
+    } else {
+      indices = index_attribute.array
+    }
 
-    const indices = index_attribute.array
-    for (let i = 0; i < indices.length; i += 3) {
+    for (let i = 0; i + 2 < indices.length; i += 3) {
       const a = indices[i]; const b = indices[i + 1]; const c = indices[i + 2]
       adjacency[a].add(b); adjacency[a].add(c)
       adjacency[b].add(a); adjacency[b].add(c)

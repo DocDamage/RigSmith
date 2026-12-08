@@ -1,4 +1,4 @@
-import { Box3, Quaternion, Vector3, type Bone, type Skeleton } from 'three'
+import { Box3, MathUtils, type Mesh, type Object3D, Quaternion, Vector3, type Bone, type Skeleton } from 'three'
 
 export interface MixamoMarkers {
   chin: Vector3
@@ -55,6 +55,38 @@ export class MixamoMarkerRigSolver {
       knee_r: new Vector3(center.x - knee_x, min_y + h * 0.27, center.z + size.z * 0.03),
       ankle_l: new Vector3(center.x + knee_x, ankle_y, center.z),
       ankle_r: new Vector3(center.x - knee_x, ankle_y, center.z)
+    }
+  }
+
+  /** Snap automatic arm seeds to the centers of the mesh cross-sections they lie on. */
+  public static refine_default_arm_markers (root: Object3D, bounds: Box3, markers: MixamoMarkers): void {
+    const height = bounds.max.y - bounds.min.y
+    if (height <= 0 || bounds.max.x - bounds.min.x < height * 0.72) return
+    const samples = [markers.wrist_l, markers.wrist_r, markers.elbow_l, markers.elbow_r]
+      .map(marker => ({ marker, y: [] as number[], z: [] as number[] }))
+    const position = new Vector3()
+    root.traverse(node => {
+      if (!(node as Mesh).isMesh) return
+      const positions = (node as Mesh).geometry.getAttribute('position')
+      if (positions === undefined) return
+      for (let i = 0; i < positions.count; i++) {
+        position.fromBufferAttribute(positions, i).applyMatrix4(node.matrixWorld)
+        for (const { marker, y, z } of samples) {
+          if (Math.abs(marker.x - position.x) > height * 0.012 ||
+              Math.abs(marker.y - position.y) > height * 0.12) continue
+          y.push(position.y)
+          z.push(position.z)
+        }
+      }
+    })
+    for (const { marker, y, z } of samples) {
+      if (y.length < 12) continue
+      const low = Math.floor(y.length * 0.15)
+      const high = y.length - low - 1
+      y.sort((a, b) => a - b)
+      z.sort((a, b) => a - b)
+      marker.y = (y[low] + y[high]) * 0.5
+      marker.z = (z[low] + z[high]) * 0.5
     }
   }
 
@@ -338,7 +370,7 @@ export class MixamoMarkerRigSolver {
     const elbow = side === 'l' ? markers.elbow_l : markers.elbow_r
     const new_forearm_len = Math.max(wrist.distanceTo(elbow), 0.03)
     const char_height = Math.max(mesh_bounds.max.y - mesh_bounds.min.y, 0.25)
-    const hand_scale = Math.min(Math.max(new_forearm_len / rest_forearm_len, char_height * 0.15), char_height * 2.5)
+    let hand_scale = MathUtils.clamp(new_forearm_len / rest_forearm_len, char_height * 0.15, char_height * 2.5)
 
     // Orient hand to align its local child finger axis with the forearm direction
     const rest_dir = rest_hand.clone().sub(rest_lowerarm).normalize()
@@ -352,6 +384,19 @@ export class MixamoMarkerRigSolver {
         finger_bones.push(obj as Bone)
       }
     })
+
+    const horizontal = Math.abs(new_dir.x)
+    if (horizontal > 0.8) {
+      const tip_x = side === 'l' ? mesh_bounds.max.x : mesh_bounds.min.x
+      const reach = (tip_x - wrist.x) / new_dir.x
+      const template_reach = Math.max(0, ...finger_bones.map(bone => {
+        const rest = rest_world_pos.get(bone.name)
+        return rest?.clone().sub(rest_hand).dot(rest_dir) ?? 0
+      }))
+      if (template_reach > 1e-4 && reach > 0) {
+        hand_scale = MathUtils.clamp(reach / template_reach, hand_scale * 0.65, hand_scale * 1.3)
+      }
+    }
 
     // Compute world target for each finger bone, then apply top-down
     const finger_targets = new Map<string, Vector3>()

@@ -7,6 +7,7 @@ import Quat from './Quat'
 import Transform from './Transform'
 import { type RigItem } from './RigItem'
 import { type Joint } from './Joint'
+import { type HumanClipRetargetOptions, type RetargetContact } from './interfaces/HumanClipRetargetOptions'
 
 // example and library functions taken from sketchpunklabs
 // https://github.com/sketchpunklabs/threejs_proto/blob/main/code/webgl/anim/002_retarget_4m2m.html
@@ -29,7 +30,7 @@ export class Retargeter {
   private has_root_correction: boolean = false
   private readonly top_level_bones: THREE.Bone[] = []
 
-  constructor (source_rig: Rig, target_rig: Rig, clip: THREE.AnimationClip) {
+  constructor (source_rig: Rig, target_rig: Rig, clip: THREE.AnimationClip, private readonly options: HumanClipRetargetOptions = {}) {
     this.srcRig = source_rig
     this.tarRig = target_rig
     this.clip = clip
@@ -40,7 +41,7 @@ export class Retargeter {
     // these are the bones a global rig correction must be applied to
     this.top_level_bones = this.tarRig.skel.bones.filter((bone) => bone.parent?.type !== 'Bone')
 
-    this.action = this.mixer.clipAction(this.clip, this.srcRig.skel.bones[0])
+    this.action = this.mixer.clipAction(this.clip, options.source_root ?? this.srcRig.skel.bones[0])
     this.action.play()
   }
 
@@ -48,7 +49,10 @@ export class Retargeter {
   public update (delta_time: number): void {
     // Run Animation
     this.mixer.update(delta_time)
+    this.apply_pose()
+  }
 
+  private apply_pose (): void {
     // get a list of all the chains that exist. This list is generated
     // from the config file when the Rig is built.
     for (const chain_name of Object.keys(this.srcRig.chains)) {
@@ -152,13 +156,25 @@ export class Retargeter {
     const tracks: Array<THREE.QuaternionKeyframeTrack | THREE.VectorKeyframeTrack> = []
     const duration = this.clip.duration
     const frame_time = 1 / fps
-    const frame_count = Math.ceil(duration * fps) + 1
+    const frame_count = Math.ceil(Math.fround(duration * fps)) + 1
+    this.action.reset().setLoop(THREE.LoopOnce, 1).play()
+    this.action.clampWhenFinished = true
 
     // Storage for keyframe data per bone
     const bone_data = new Map<string, { times: number[], positions: number[], quaternions: number[] }>()
 
     // Only one bone carries root motion. Figure out which one before we sample
     const root_motion_bone_name: string | null = this.root_motion_bone_name()
+    const ground = this.options.pelvis_ground_reference
+    const point = new THREE.Vector3()
+    const contact_bones = new Set([
+      ...(ground?.source_contacts ?? []).flat().map(contact => contact.bone),
+      ...(ground?.target_contacts ?? []).flat().map(contact => contact.bone)
+    ])
+    const contact_height = (contact: RetargetContact): number => contact.reduce((height, { bone, sole, weight }) =>
+      height + point.copy(sole).applyMatrix4(bone.matrixWorld).y * weight, 0)
+    let source_clearance = Infinity
+    let target_clearance = Infinity
 
     // Initialize storage for each bone in the target skeleton
     this.tarRig.skel.bones.forEach((bone) => {
@@ -171,10 +187,19 @@ export class Retargeter {
 
     // Sample the animation at each frame
     for (let frame = 0; frame < frame_count; frame++) {
-      const time = Math.min(frame * frame_time, duration)
+      const time = frame === frame_count - 1 ? duration : frame * frame_time
+      this.mixer.setTime(time)
+      this.apply_pose()
 
-      // Update the retargeting with the current time
-      this.update(frame_time)
+      if (ground !== undefined) {
+        for (const bone of contact_bones) bone.updateWorldMatrix(true, false)
+        for (const contact of ground.source_contacts) {
+          source_clearance = Math.min(source_clearance, contact_height(contact) - ground.source_floor_y)
+        }
+        for (const contact of ground.target_contacts) {
+          target_clearance = Math.min(target_clearance, contact_height(contact) - ground.target_floor_y)
+        }
+      }
 
       // Capture transforms from all bones in the target skeleton
       this.tarRig.skel.bones.forEach((bone) => {
@@ -195,6 +220,24 @@ export class Retargeter {
           bone.quaternion.w
         )
       })
+    }
+
+    const pelvis = this.tarRig.skel.bones.find(bone => bone.name === root_motion_bone_name)
+    const pelvis_data = pelvis === undefined ? undefined : bone_data.get(pelvis.name)
+    if (ground !== undefined && pelvis !== undefined && pelvis_data !== undefined &&
+        Math.abs(source_clearance) <= ground.contact_tolerance && Number.isFinite(target_clearance)) {
+      // A constant offset preserves the vertical trajectory, including liftoff and landing.
+      const world_offset = Math.max(0, source_clearance) * ground.scale - target_clearance
+      const offset = new THREE.Vector3(0, world_offset, 0)
+      if (pelvis.parent !== null) {
+        pelvis.parent.updateWorldMatrix(true, false)
+        offset.applyMatrix3(new THREE.Matrix3().setFromMatrix4(pelvis.parent.matrixWorld.clone().invert()))
+      }
+      for (let i = 0; i < pelvis_data.positions.length; i += 3) {
+        pelvis_data.positions[i] += offset.x
+        pelvis_data.positions[i + 1] += offset.y
+        pelvis_data.positions[i + 2] += offset.z
+      }
     }
 
     // Create keyframe tracks from the captured data
@@ -430,7 +473,8 @@ export class Retargeter {
 
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     // Compute offset position change from animation
-    const scale_delta: number = this.tarRig.scalar / this.srcRig.scalar // Scale from Src to Tar
+    const ground = this.options.pelvis_ground_reference
+    const scale_delta = ground?.scale ?? this.tarRig.scalar / this.srcRig.scalar
     const source_t_pose_joint: Joint = this.srcRig.tpose.joints[src.idx] // TPose Src Joint
     const source_ws_transform: Transform = this.getWorld(this.srcRig.skel, src.idx) // WS Tranform of Src Bone
 
@@ -446,6 +490,9 @@ export class Retargeter {
 
     // Add scaled offset translation
     const pos: Vec3 = new Vec3().fromAdd(ctran.pos, transform_offset)
+    if (ground !== undefined) {
+      pos[1] = ground.target_floor_y + (source_ws_transform.pos[1] - ground.source_floor_y) * scale_delta
+    }
 
     // Save to local space
     this.pose.setPos(tar.idx, parent_transform.toLocalPos(pos))

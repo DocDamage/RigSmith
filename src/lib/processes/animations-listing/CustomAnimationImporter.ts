@@ -1,14 +1,18 @@
 import { ModalDialog } from '../../ModalDialog.ts'
-import { type AnimationClip, type SkinnedMesh } from 'three'
+import { AnimationClip, type SkinnedMesh } from 'three'
 import { type AnimationLoader } from './AnimationLoader.ts'
 import { type LoadedAnimationSource } from './interfaces/LoadedAnimationSource'
 import CustomAnimationValidation from './CustomAnimationValidation.ts'
-import { IncompatibleSkeletonError } from './AnimationImportErrors.ts'
+import { IncompatibleSkeletonError, NoAnimationsError } from './AnimationImportErrors.ts'
 import { ImportedAnimationRetargeter } from './ImportedAnimationRetargeter.ts'
 import { type AnimationClipMetadata, type TransformedAnimationClipPair } from './interfaces/TransformedAnimationClipPair.ts'
 import { SkeletonType } from '../../enums/SkeletonType.ts'
 import { type AnimationImportContext } from './interfaces/AnimationImportContext'
 import { SavedNativeAnimationsStore } from './SavedNativeAnimationsStore.ts'
+import { scan_animation_folder, type FolderAnimationFile } from './AnimationFolder.ts'
+import { animation_pack_names } from './AnimationPacks.ts'
+import { capture_imported_rig, prepare_imported_motion, restore_imported_rig } from './ImportedMotionSource.ts'
+import { type SoleSamples } from './FootGrounding.ts'
 
 /**
  * Imports custom animations from GLB and FBX files.
@@ -23,6 +27,7 @@ export class CustomAnimationImporter extends EventTarget {
   private skinned_meshes_to_animate: SkinnedMesh[] = []
   private skeleton_scale: number = 1.0
   private skeleton_type: SkeletonType = SkeletonType.None
+  private soles?: SoleSamples
   private import_context_provider: (() => AnimationImportContext) | null = null
   private extractor_fallback_handler: ((file: File) => void) | null = null
 
@@ -39,6 +44,7 @@ export class CustomAnimationImporter extends EventTarget {
     this.skinned_meshes_to_animate = context.skinned_meshes_to_animate
     this.skeleton_scale = context.skeleton_scale
     this.skeleton_type = context.skeleton_type
+    this.soles = context.soles
   }
 
   public set_import_context_provider (provider: () => AnimationImportContext): void {
@@ -51,11 +57,21 @@ export class CustomAnimationImporter extends EventTarget {
    */
   public async import_files (files: File[]): Promise<void> {
     this.sync_import_context_from_provider()
+    const resources = new Map(files.map(file => [file.name, file]))
 
     for (const file of files) {
       const file_name = file.name.toLowerCase()
-      if ((file_name.endsWith('.zip') || file_name.endsWith('.gltf')) && this.extractor_fallback_handler !== null) {
-        this.extractor_fallback_handler(file)
+      if (file_name.endsWith('.zip')) {
+        const scanned = await scan_animation_folder([file], () => {}, new AbortController().signal)
+        if (scanned.files.length === 0) {
+          if (this.extractor_fallback_handler !== null) this.extractor_fallback_handler(file)
+          else CustomAnimationValidation.handle_import_error(new NoAnimationsError())
+        }
+        for (const input of scanned.files) await this.import_animation_file(input.file, input)
+        continue
+      }
+      if (file_name.endsWith('.gltf')) {
+        await this.import_animation_file(file, { file, path: file.name, resources })
         continue
       }
       if (!file_name.endsWith('.glb') && !file_name.endsWith('.fbx')) {
@@ -66,6 +82,94 @@ export class CustomAnimationImporter extends EventTarget {
     }
   }
 
+  public async import_folder (files: File[], on_status: (message: string) => void, signal: AbortSignal): Promise<void> {
+    this.sync_import_context_from_provider()
+    const mesh = this.skinned_meshes_to_animate[0]
+    const skeleton_type = this.skeleton_type
+    const skeleton_scale = this.skeleton_scale
+    const check_target = (): void => {
+      signal.throwIfAborted()
+      const current = this.import_context_provider?.()
+      if (current !== undefined && (current.skinned_meshes_to_animate[0] !== mesh ||
+          current.skeleton_type !== skeleton_type || current.skeleton_scale !== skeleton_scale)) {
+        throw new Error('The active character changed. Select the folder again to import onto the current character.')
+      }
+    }
+
+    on_status('Scanning animation folder…')
+    const selection = await scan_animation_folder(files, on_status, signal)
+    check_target()
+    const prepared: Array<{
+      pair: TransformedAnimationClipPair
+      path: string
+      name: string
+      origin?: { package_path: string, clip: AnimationClip }
+      retarget_revision?: number
+    }> = []
+    for (const [index, input] of selection.files.entries()) {
+      on_status(`Reading animation file ${index + 1} of ${selection.files.length}…`)
+      try {
+        const source = await this.animation_loader.load_folder_animation_source(input.file, input.path, input.resources)
+        check_target()
+        const clip_paths = input.clip_paths ?? source.clip_paths
+        const source_file_name = clip_paths === undefined || clip_paths.size === 0 ? input.file.name : ''
+        const { clips, source_indices, used_retargeter } = this.prepare_animation_clips(source, source_file_name)
+        clips.forEach((pair, index) => {
+          const name = pair.original_animation_clip.name
+          const package_path = clip_paths?.get(name)
+          prepared.push({
+            pair,
+            name,
+            path: package_path ?? input.path,
+            origin: pair.imported_motion === undefined && package_path === undefined
+              ? undefined
+              : { package_path: package_path ?? input.file.name, clip: source.animations[source_indices?.[index] ?? index] },
+            retarget_revision: used_retargeter ? ImportedAnimationRetargeter.revision : undefined
+          })
+        })
+      } catch (error) {
+        check_target()
+        if (!(error instanceof NoAnimationsError)) {
+          selection.warnings.push(`${input.path}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
+
+    check_target()
+    const packs = animation_pack_names(prepared)
+    const saved = await SavedNativeAnimationsStore.save_folder_animations(skeleton_type, prepared.map(({ pair, origin, retarget_revision }, index) => ({
+      clip: pair.original_animation_clip, scale: skeleton_scale, pack: packs[index], origin, retarget_revision, imported_motion: pair.imported_motion
+    })))
+    check_target()
+    const imported = prepared.flatMap(({ pair }, index) => {
+      const change = saved[index]
+      if (change === null) return []
+      const { record, updated } = change
+      Object.assign(pair.metadata, { source_type: 'saved-native', saved_id: record.id, tags: record.tags, pack: record.pack })
+      return [{ pair, updated }]
+    })
+    if (imported.length > 0) {
+      this.dispatchEvent(new CustomEvent<TransformedAnimationClipPair[]>('import-success', { detail: imported.map(({ pair }) => pair) }))
+    }
+    const new_clips = imported.filter(({ updated }) => !updated)
+    const updated_count = imported.length - new_clips.length
+    const duplicate_count = prepared.length - imported.length
+    const pack_count = new Set(new_clips.map(({ pair }) => pair.metadata.pack)).size
+    let status = 'No usable animations found.'
+    if (new_clips.length > 0) {
+      status = `Added ${new_clips.length} animation${new_clips.length === 1 ? '' : 's'} in ${pack_count} pack${pack_count === 1 ? '' : 's'}.`
+    } else if (updated_count > 0) {
+      status = ''
+    } else if (duplicate_count > 0) {
+      status = 'No new animations added.'
+    }
+    const updates = updated_count === 0 ? '' : ` Updated ${updated_count} saved animation${updated_count === 1 ? '' : 's'}.`
+    const duplicates = duplicate_count === 0 ? '' : ` ${duplicate_count} duplicate clip${duplicate_count === 1 ? '' : 's'} skipped.`
+    const warnings = selection.warnings.slice(0, 2).join(' ')
+    const more_warnings = selection.warnings.length > 2 ? ` ${selection.warnings.length - 2} more files or clips could not be imported.` : ''
+    on_status(`${status}${updates}${duplicates}${warnings === '' ? '' : ` ${warnings}`}${more_warnings}`.trim())
+  }
+
   private sync_import_context_from_provider (): void {
     if (this.import_context_provider === null) {
       return
@@ -74,40 +178,16 @@ export class CustomAnimationImporter extends EventTarget {
     this.set_import_context(this.import_context_provider())
   }
 
-  private async import_animation_file (file: File): Promise<{ success: boolean, clipCount: number }> {
-    // tell the animation data these are custom animations to help differentiate for custom video previews
-    // tags are unused right now, but I want to eventually use them to help filtering
-    const metadata_override: Partial<AnimationClipMetadata> = {
-      source_type: 'custom-import',
-      tags: []
-    }
-
+  private async import_animation_file (file: File, input?: FolderAnimationFile): Promise<{ success: boolean, clipCount: number }> {
     try {
-      const source: LoadedAnimationSource = await this.animation_loader.load_animation_source_file(file)
-
-      let new_animation_clips: TransformedAnimationClipPair[]
-      let success_note: string = ''
-      let used_retargeter = false
-
-      try {
-        new_animation_clips = this.process_mesh2motion_animations(source, metadata_override)
-      } catch (error) {
-        // not authored on our rig. See if it is a rig we can retarget from
-        if (!(error instanceof IncompatibleSkeletonError) || !this.can_retarget()) {
-          throw error
-        }
-
-        const retargeter = ImportedAnimationRetargeter.create(source.scene, this.skinned_meshes_to_animate[0])
-        new_animation_clips = this.process_retargeted_animations(source, retargeter, file.name, metadata_override)
-        success_note = ` (retargeted from a ${retargeter.mapping_type} rig)`
-        used_retargeter = true
-      }
-
+      const source = input === undefined
+        ? await this.animation_loader.load_animation_source_file(file)
+        : await this.animation_loader.load_folder_animation_source(file, input.path, input.resources)
+      const { clips, success_note } = this.prepare_animation_clips(source, input?.clip_paths === undefined ? file.name : '')
       const confirmed_clips = await this.prompt_save_native_animation(
-        new_animation_clips,
+        clips,
         file.name,
-        success_note,
-        used_retargeter
+        success_note
       )
       if (confirmed_clips === null) {
         return { success: false, clipCount: 0 }
@@ -124,6 +204,44 @@ export class CustomAnimationImporter extends EventTarget {
         return { success: false, clipCount: 0 }
       }
       return CustomAnimationValidation.handle_import_error(error)
+    }
+  }
+
+  private prepare_animation_clips (source: LoadedAnimationSource, file_name: string): {
+    clips: TransformedAnimationClipPair[]
+    source_indices?: number[]
+    success_note: string
+    used_retargeter: boolean
+  } {
+    const metadata: Partial<AnimationClipMetadata> = { source_type: 'custom-import', tags: [] }
+    const rig = this.can_retarget() ? capture_imported_rig(source.scene) : []
+    if (rig.length === 0) {
+      return { clips: this.process_mesh2motion_animations(source, metadata), success_note: '', used_retargeter: false }
+    }
+
+    let retargeter: ImportedAnimationRetargeter
+    try {
+      // Shared joint names do not establish a shared bind pose.
+      retargeter = ImportedAnimationRetargeter.create(restore_imported_rig(rig), this.skinned_meshes_to_animate[0], this.soles)
+    } catch (error) {
+      if (!(error instanceof IncompatibleSkeletonError)) throw error
+      return { clips: this.process_mesh2motion_animations(source, metadata), success_note: '', used_retargeter: false }
+    }
+
+    const usable = source.animations.flatMap((clip, index) => {
+      const motion = prepare_imported_motion(clip, rig)
+      return motion.tracks.length > 0 ? [{ motion, index }] : []
+    })
+    if (usable.length === 0) throw new NoAnimationsError('The file has no usable skeleton keyframes.')
+    const clips = this.process_retargeted_animations(usable.map(item => item.motion), retargeter, file_name, metadata)
+    for (const [index, pair] of clips.entries()) {
+      pair.imported_motion = { rig, clip: AnimationClip.toJSON(usable[index].motion) }
+    }
+    return {
+      clips,
+      source_indices: usable.map(item => item.index),
+      success_note: ' (fitted to your character)',
+      used_retargeter: true
     }
   }
 
@@ -153,15 +271,15 @@ export class CustomAnimationImporter extends EventTarget {
    * @throws {IncompatibleSkeletonError} If the file's rig can't be mapped onto ours
    */
   private process_retargeted_animations (
-    source: LoadedAnimationSource,
+    motions: AnimationClip[],
     retargeter: ImportedAnimationRetargeter,
     file_name: string,
     metadata_override: Partial<AnimationClipMetadata>
   ): TransformedAnimationClipPair[] {
     // Mixamo names every clip "mixamo.com", so a single clip is better off named after its file
     const file_base_name: string = file_name.replace(/\.[^.]+$/, '')
-    const retargeted_clips: AnimationClip[] = source.animations.map((clip) =>
-      retargeter.retarget(clip, source.animations.length === 1 ? file_base_name : clip.name))
+    const retargeted_clips: AnimationClip[] = motions.map((clip) =>
+      retargeter.retarget(clip, motions.length === 1 && file_base_name !== '' ? file_base_name : clip.name))
 
     // baked against the final skeleton, which already has the skeleton scale in it
     return this.animation_loader.process_loaded_animations(retargeted_clips, 1.0, metadata_override)
@@ -181,8 +299,7 @@ export class CustomAnimationImporter extends EventTarget {
   private async prompt_save_native_animation (
     clips: TransformedAnimationClipPair[],
     file_name: string,
-    success_note: string,
-    was_retargeted: boolean
+    success_note: string
   ): Promise<TransformedAnimationClipPair[] | null> {
     if (typeof document === 'undefined' || clips.length === 0) {
       return clips
@@ -265,8 +382,6 @@ export class CustomAnimationImporter extends EventTarget {
             .filter(t => t.length > 0)
           const persist_checked = body?.querySelector<HTMLInputElement>('#mx-import-anim-persist')?.checked ?? false
 
-          const scale_to_unbake = was_retargeted ? 1.0 : this.skeleton_scale
-
           for (let i = 0; i < clips.length; i++) {
             const pair = clips[i]
             const custom_name = clips.length === 1
@@ -284,7 +399,9 @@ export class CustomAnimationImporter extends EventTarget {
                   this.skeleton_type,
                   pair.original_animation_clip,
                   pair.metadata.tags,
-                  scale_to_unbake
+                  this.skeleton_scale,
+                  undefined,
+                  pair.imported_motion
                 )
                 pair.metadata.source_type = 'saved-native'
                 pair.metadata.saved_id = saved.id

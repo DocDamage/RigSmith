@@ -1,7 +1,9 @@
 // @vitest-environment node
-import { resolve } from 'path'
-import { readFile } from 'fs/promises'
-import { WebIO } from '@gltf-transform/core'
+import { join, resolve } from 'path'
+import { tmpdir } from 'os'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import { GLB_BUFFER, WebIO } from '@gltf-transform/core'
+import JSZip from 'jszip'
 import { chromium, type Locator, type Page } from 'playwright-core'
 import { createServer, type InlineConfig, type ViteDevServer } from 'vite'
 import { describe, expect, it } from 'vitest'
@@ -273,23 +275,33 @@ describe('Auto-Rigger to export, end to end', () => {
       const y = dot.y + dot.height / 2 + 3
       await page.mouse.move(x, y)
       const magnifier = page.locator('#mx-joint-magnifier')
-      await magnifier.waitFor({ state: 'visible' })
       expect(await knee.locator('.mx-marker-dot').boundingBox()).toEqual(dot)
+      await page.mouse.down()
+      await magnifier.waitFor({ state: 'visible' })
       const magnifier_box = await magnifier.boundingBox()
       if (magnifier_box === null) throw new Error('Joint magnifier is not visible')
       expect(magnifier_box.width).toBeLessThanOrEqual(110)
       expect(magnifier_box.x - (overlay.x + start.x)).toBeCloseTo(18, 0)
-      await expect.poll(() => magnifier.locator('canvas').evaluate((element: HTMLCanvasElement) =>
+      const magnifier_canvas = magnifier.locator('canvas')
+      const canvas_box = await magnifier_canvas.boundingBox()
+      if (canvas_box === null) throw new Error('Magnified image is not visible')
+      expect(canvas_box.width).toBeLessThanOrEqual(magnifier_box.width)
+      expect(canvas_box.height).toBeLessThanOrEqual(magnifier_box.height)
+      expect(canvas_box.x).toBeGreaterThanOrEqual(magnifier_box.x)
+      expect(canvas_box.y).toBeGreaterThanOrEqual(magnifier_box.y)
+      expect(canvas_box.x + canvas_box.width).toBeLessThanOrEqual(magnifier_box.x + magnifier_box.width)
+      expect(canvas_box.y + canvas_box.height).toBeLessThanOrEqual(magnifier_box.y + magnifier_box.height)
+      await expect.poll(() => magnifier_canvas.evaluate((element: HTMLCanvasElement) =>
         element.getContext('2d')?.getImageData(0, 0, element.width, element.height).data.some((value, index) => index % 4 === 3 && value > 0)
       )).toBe(true)
-      await page.mouse.down()
       expect(await knee.locator('.mx-marker-dot').boundingBox()).toEqual(dot)
       expect(marker_distance(await marker_position(knee), start)).toBeLessThan(1)
       await page.mouse.move(x + 32, y - 18, { steps: 3 })
+      await expect.poll(async () => (await magnifier.boundingBox())?.x).toBeCloseTo(magnifier_box.x + 32, 0)
       await page.mouse.up()
+      await magnifier.waitFor({ state: 'hidden', timeout: 3_000 })
       const destination = { x: start.x + 32, y: start.y - 18 }
       await expect.poll(async () => marker_distance(await marker_position(knee), destination)).toBeLessThan(1.5)
-      await expect.poll(async () => (await magnifier.boundingBox())?.x).toBeCloseTo(magnifier_box.x + 32, 0)
       const moved = await marker_position(knee)
       await knee.press('ArrowRight')
       await expect.poll(async () => (await marker_position(knee)).x - moved.x).toBeCloseTo(1, 1)
@@ -297,7 +309,10 @@ describe('Auto-Rigger to export, end to end', () => {
       await expect.poll(async () => marker_distance(await marker_position(knee), moved)).toBeLessThan(1)
       const toggle = page.getByRole('checkbox', { name: 'Joint magnifier (3×)' })
       await toggle.uncheck()
+      await knee.hover()
+      await page.mouse.down()
       await magnifier.waitFor({ state: 'hidden' })
+      await page.mouse.up()
       await toggle.check()
       await page.keyboard.press('Control+Z')
       await expect.poll(async () => marker_distance(await marker_position(knee), start)).toBeLessThan(2)
@@ -406,6 +421,34 @@ describe('Auto-Rigger to export, end to end', () => {
       expect(root.listMeshes().length).toBeGreaterThan(0)
       expect(root.listAnimations().length).toBeGreaterThan(0)
       expect(root.listAnimations()[0].listChannels().length).toBeGreaterThan(0)
+
+      const import_folder = await mkdtemp(join(tmpdir(), 'rigsmith-animation-packs-'))
+      try {
+        const combat = join(import_folder, 'Combat')
+        await mkdir(combat)
+        await copyFile(join(REPO_ROOT, 'static/assets/human/animations/attack-ground-pound.glb'), join(combat, 'Ground Pound.glb'))
+        const gestures = new JSZip()
+        const { json, resources } = await new WebIO().binaryToJSON(new Uint8Array(await readFile(join(REPO_ROOT, 'static/assets/human/animations/clapping.glb'))))
+        json.buffers![0].uri = 'Clap.bin'
+        gestures.file('Clap.gltf', JSON.stringify(json))
+        gestures.file('Clap.bin', resources[GLB_BUFFER])
+        await writeFile(join(import_folder, 'Gestures.zip'), await gestures.generateAsync({ type: 'nodebuffer' }))
+
+        const folder_input = page.locator('#import-animation-folder-input')
+        const import_status = page.locator('#import-animation-folder-status')
+        await folder_input.setInputFiles(import_folder)
+        await expect.poll(() => import_status.textContent(), { timeout: STEP_TIMEOUT_MS }).toContain('Added 2 animations in 2 packs')
+        const packs = page.getByLabel('Animation pack', { exact: true })
+        await packs.selectOption('Gestures')
+        expect(await page.locator('#animations-items .anim-custom-item:visible').count()).toBe(1)
+        expect(await page.locator('#animations-items .anim-item:visible').count()).toBe(0)
+        await packs.selectOption('Combat')
+        expect(await page.locator('#animations-items .anim-custom-item:visible').count()).toBe(1)
+        await folder_input.setInputFiles(import_folder)
+        await expect.poll(() => import_status.textContent(), { timeout: STEP_TIMEOUT_MS }).toContain('2 duplicate clips skipped')
+      } finally {
+        await rm(import_folder, { recursive: true, force: true })
+      }
 
       await page.goto(`${base_url}/retarget/index.html`)
       await page.getByLabel('Source skeleton', { exact: true }).selectOption('fox')

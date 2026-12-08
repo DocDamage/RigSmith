@@ -182,7 +182,7 @@ export class RiggingWorkflow {
       // Show/hide A-Pose correction options based on skeleton type
       this.engine.update_a_pose_options_visibility()
 
-      this.engine.animations_listing_step.load_and_apply_default_animation_to_skinned_mesh(this.engine.weight_skin_step.final_skinned_meshes())
+      this.engine.animations_listing_step.load_and_apply_default_animation_to_skinned_mesh(this.engine.weight_skin_step.final_skinned_meshes(), true)
       if (this.engine.mixamo_marker_overlay !== null) void this.review_prepared_character(active_skeleton_type)
 
       if (this.engine.skeleton_helper !== undefined) {
@@ -300,7 +300,7 @@ export class RiggingWorkflow {
     }
 
     this.engine.update_a_pose_options_visibility()
-    this.engine.animations_listing_step.load_and_apply_default_animation_to_skinned_mesh(skinned_meshes)
+    this.engine.animations_listing_step.load_and_apply_default_animation_to_skinned_mesh(skinned_meshes, true)
   }
 
   private sync_autorig_stepper (process_step: ProcessStep): void {

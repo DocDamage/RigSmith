@@ -52,10 +52,12 @@ export class Rig {
         case 'head' :
           this.buildItem(k, chain_names, new Vec3(0, 0, 1), new Vec3(0, 1, 0))
           break
+        case 'shoulderL' :
         case 'armL' :
           // Swing: points left (X+), Twist: back (Z-)
           this.buildItem(k, chain_names, new Vec3(1, 0, 0), new Vec3(0, 0, -1))
           break
+        case 'shoulderR' :
         case 'armR' :
           // Swing: points right (X-), Twist: back (Z-)
           this.buildItem(k, chain_names, new Vec3(-1, 0, 0), new Vec3(0, 0, -1))

@@ -2,13 +2,16 @@ import { UI } from '../../UI.ts'
 import { AnimationPlayer } from './AnimationPlayer.ts'
 
 import {
-  type AnimationClip, AnimationMixer, SkinnedMesh,
+  type AnimationClip, AnimationMixer, Box3, SkinnedMesh,
   type AnimationAction, Object3D, type Scene
 } from 'three'
 
 import { AnimationUtility } from './AnimationUtility.ts'
 import { ArmExtensionControl } from './ArmExtensionControl.ts'
 import { AnimationLoader } from './AnimationLoader.ts'
+import { HumanoidAnimationFit } from './HumanoidAnimationFit.ts'
+import { sample_character_soles, type SoleSamples } from './FootGrounding.ts'
+import { repair_automatic_humanoid_skin } from '../../solvers/HumanoidSkinRepair.ts'
 import { type AnimationLoadProgress } from './interfaces/AnimationLoadProgress'
 import { AnimationLibrary } from './AnimationLibrary.ts'
 import { type AnimationLibraryLoadProgress } from './interfaces/AnimationLibraryLoadProgress'
@@ -28,6 +31,7 @@ import { PropsManager } from './props/PropsManager.ts'
 import { SavedNativeAnimationsStore } from './SavedNativeAnimationsStore.ts'
 import { ProModeManager } from '../../ProModeManager.ts'
 import { ModalDialog } from '../../ModalDialog.ts'
+import { RetargetUtils } from '../../../retarget/RetargetUtils.ts'
 
 // Note: EventTarget is a built-ininterface and do not need to import it
 export class StepAnimationsListing extends EventTarget {
@@ -39,6 +43,8 @@ export class StepAnimationsListing extends EventTarget {
 
   private animation_mixer: AnimationMixer = new AnimationMixer(new Object3D())
   private skinned_meshes_to_animate: SkinnedMesh[] = []
+  private fitted_pose: HumanoidAnimationFit | null = null
+  private soles?: SoleSamples
   private model_variation_switcher: ModelVariationSwitcher | null = null
   private current_playing_id: string | null = null
   private skeleton_type: SkeletonType = SkeletonType.Human
@@ -95,6 +101,7 @@ export class StepAnimationsListing extends EventTarget {
     this.custom_animation_importer.set_import_context_provider(() => {
       return {
         skinned_meshes_to_animate: this.skinned_meshes_to_animate,
+        soles: this.soles,
         skeleton_scale: this.skeleton_scale,
         skeleton_type: this.skeleton_type
       }
@@ -143,7 +150,12 @@ export class StepAnimationsListing extends EventTarget {
     this.import_animations_button = new ImportAnimationsButton(
       this.custom_animation_importer,
       this.ui.dom_import_animations_button,
-      this.ui.dom_import_animations_input
+      this.ui.dom_import_animations_input,
+      {
+        button: document.querySelector('#import-animation-folder-button'),
+        input: document.querySelector('#import-animation-folder-input'),
+        status: document.querySelector('#import-animation-folder-status')
+      }
     )
 
     this.skeleton_type = skeleton_type
@@ -272,7 +284,7 @@ export class StepAnimationsListing extends EventTarget {
    * Removes the current skinned meshes from the scene, adds the new ones,
    * and replays the current animation on them.
    */
-  public swap_skinned_meshes (scene: Scene, new_skinned_meshes: SkinnedMesh[]): void {
+  public swap_skinned_meshes (scene: Scene, new_skinned_meshes: SkinnedMesh[], fit_humanoid = false): void {
     const is_variation_active = this.model_variation_switcher?.is_variation_active ?? false
     this.props_manager.detach_all()
     this.clear_variation_model_from_scene()
@@ -294,6 +306,9 @@ export class StepAnimationsListing extends EventTarget {
 
     this.skinned_meshes_to_animate = new_skinned_meshes
     this.props_manager.attach_to_skinned_meshes(new_skinned_meshes)
+    const previous_fit = this.fitted_pose
+    this.capture_fitted_pose(new_skinned_meshes, fit_humanoid)
+    if (previous_fit !== null || this.fitted_pose !== null) this.rebuild_warped_animations()
 
     // replay current animation on the new meshes
     this.play_animation(this.current_playing_id)
@@ -317,8 +332,9 @@ export class StepAnimationsListing extends EventTarget {
     }
   }
 
-  public load_and_apply_default_animation_to_skinned_mesh (final_skinned_meshes: SkinnedMesh[]): void {
+  public load_and_apply_default_animation_to_skinned_mesh (final_skinned_meshes: SkinnedMesh[], fit_humanoid = false): void {
     this.skinned_meshes_to_animate = final_skinned_meshes
+    this.capture_fitted_pose(final_skinned_meshes, fit_humanoid)
     this.props_manager.attach_to_skinned_meshes(final_skinned_meshes)
 
     // animation file paths are relative to the static root
@@ -330,6 +346,32 @@ export class StepAnimationsListing extends EventTarget {
     // lists every animation for the rig right away. Each GLB downloads the first time it is played or exported
     this.animation_library.reset(this.skeleton_type, this.skeleton_scale)
     this.on_animation_library_ready()
+  }
+
+  private capture_fitted_pose (meshes: SkinnedMesh[], fit_humanoid: boolean): void {
+    const target = this.skeleton_type === SkeletonType.Human ? meshes[0] : undefined
+    this.fitted_pose = null
+    this.soles = undefined
+    if (!fit_humanoid || target === undefined) {
+      this.animation_library.set_humanoid_target(target)
+      return
+    }
+
+    const bounds = new Box3()
+    const mesh_bounds = new Box3()
+    for (const mesh of meshes) {
+      if (typeof mesh.userData.geometry_index === 'number') repair_automatic_humanoid_skin(mesh)
+      if (mesh.geometry.boundingBox === null) mesh.geometry.computeBoundingBox()
+      if (mesh.geometry.boundingBox === null) continue
+      mesh.updateWorldMatrix(true, false)
+      bounds.union(mesh_bounds.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld))
+    }
+    const rest = RetargetUtils.capture_bind_pose_rest_transforms(target)
+    const { bones } = RetargetUtils.clone_skeleton(target.skeleton, rest)
+    const floor = bounds.isEmpty() ? 0 : bounds.min.y
+    this.soles = bounds.isEmpty() ? [] : sample_character_soles(meshes, floor, bounds.max.y - floor)
+    this.animation_library.set_humanoid_target(target, this.soles)
+    this.fitted_pose = new HumanoidAnimationFit(bones, 1, floor, this.soles)
   }
 
   private on_animation_library_ready (): void {
@@ -471,10 +513,16 @@ export class StepAnimationsListing extends EventTarget {
 
     /// Raise/lower the hips to match the proportions of the active model variation:
     AnimationUtility.apply_position_tracking_bone_scale(
-      clip_pairs,
+      clip_pairs.filter(pair => pair.imported_motion === undefined),
       RigConfig.by_skeleton_type(this.skeleton_type)?.position_tracking_bone_name,
       this.model_variation_pelvis_position_scale
     )
+
+    for (const pair of clip_pairs) {
+      if (pair.source_pose !== undefined) {
+        this.fitted_pose?.apply(pair.display_animation_clip, pair.source_pose, pair.original_animation_clip)
+      }
+    }
   }
 
   /**
@@ -499,10 +547,11 @@ export class StepAnimationsListing extends EventTarget {
     this.highlight_playing_animation_card(animation_id)
     this.update_download_button_enabled()
 
-    const clip_pair = this.animation_library.find(animation_id)?.clip_pair
-    if (clip_pair === undefined) {
+    const entry = this.animation_library.find(animation_id)
+    if (entry === undefined) {
       return
     }
+    const clip_pair = entry.clip_pair
 
     // download the animation the first time it is played, then play it if it is still the one picked
     if (clip_pair === null) {
@@ -518,6 +567,13 @@ export class StepAnimationsListing extends EventTarget {
       return
     }
 
+    try {
+      this.animation_library.fit_for_active_character(entry)
+    } catch (error) {
+      console.warn('Could not fit imported animation:', error)
+      new ModalDialog('Animation could not be fitted', 'RigSmith could not map this clip to the active character.').show()
+      return
+    }
     const clip_to_play: AnimationClip = clip_pair.display_animation_clip
 
     // animation mixer has internal cache with animations. doing this helps clear it

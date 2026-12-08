@@ -219,7 +219,7 @@ export class Mesh2MotionEngine {
         !this.edit_skeleton_step.is_weight_painting_enabled()) {
         if (this.is_mixamo_marker_mode_active()) {
           target = this.mixamo_marker_overlay?.magnifier_target() ?? null
-        } else {
+        } else if (this.is_transform_controls_dragging || this.is_mesh_drag_mode_dragging) {
           const selected = this.edit_skeleton_step.get_currently_selected_bone()
           if (selected !== null) {
             target = project_joint_to_client(selected.getWorldPosition(new THREE.Vector3()), this.camera, canvas.getBoundingClientRect())

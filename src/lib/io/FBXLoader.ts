@@ -30,6 +30,7 @@ import { isFbxFormatBinary, isFbxFormatASCII, describeFileHead, getFbxVersion, c
  * @three_import import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
  */
 class FBXLoader extends Loader {
+    public animationOnly = false;
 
     /**
      * Constructs a new FBX loader.
@@ -131,7 +132,7 @@ class FBXLoader extends Loader {
 
         const textureLoader = new TextureLoader(this.manager).setPath(this.resourcePath || path).setCrossOrigin(this.crossOrigin);
 
-        return new FBXTreeParser(textureLoader, this.manager).parse();
+        return new FBXTreeParser(textureLoader, this.manager).parse(this.animationOnly);
 
     }
 

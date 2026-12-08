@@ -25,7 +25,7 @@ export class HumanClipRetargeter {
     target_rig: Rig,
     options: HumanClipRetargetOptions = {}
   ): AnimationClip {
-    const retargeter: Retargeter = new Retargeter(source_rig, target_rig, source_clip)
+    const retargeter: Retargeter = new Retargeter(source_rig, target_rig, source_clip, options)
 
     // apply any global rig correction (fixes tilted rigs that have no root bone,
     // only a pelvis bone at the top of the hierarchy)
@@ -36,9 +36,6 @@ export class HumanClipRetargeter {
     //     (Ref.addAxis  = new AxisAdditive( 'armL', 'y', 0 * Math.PI / 180 )),
     //     (Ref.addTwist = new ChainTwistAdditive( 'armR', 0 * Math.PI / 180 )),
     // );
-
-    // Initialize the retargeter with a small delta
-    retargeter.update(0.001)
 
     // Bake the retargeted animation into keyframe tracks
     const retargeted_tracks: Array<QuaternionKeyframeTrack | VectorKeyframeTrack> =

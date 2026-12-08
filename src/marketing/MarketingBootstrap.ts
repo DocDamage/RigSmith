@@ -7,6 +7,7 @@ import { ModelVariationSwitcher } from '../lib/processes/animations-listing/Mode
 import { RigConfig } from '../lib/RigConfig'
 import { open_upload_character_modal } from '../lib/MixamoShell'
 import { RiggedCharacterStore, type RiggedCharacterHandoff } from '../lib/RiggedCharacterStore'
+import { inherit_automatic_skin_metadata } from '../lib/solvers/HumanoidSkinRepair'
 import { Utility } from '../lib/Utilities'
 import { get_workbench_task } from '../lib/workbench/QuickStartTasks'
 
@@ -179,6 +180,7 @@ export class MarketingBootstrap {
       const skinned_meshes: SkinnedMesh[] = []
       gltf.scene.traverse((child) => {
         if (child instanceof SkinnedMesh) {
+          inherit_automatic_skin_metadata(child)
           child.castShadow = true
           child.receiveShadow = true
           skinned_meshes.push(child)
@@ -220,7 +222,7 @@ export class MarketingBootstrap {
       const display_name = event.detail.display_name as string | undefined
 
       this.mesh2motion_engine.animations_listing_step.swap_skinned_meshes(
-        this.mesh2motion_engine.scene, skinned_meshes
+        this.mesh2motion_engine.scene, skinned_meshes, event.detail.fit_humanoid === true
       )
       this.mesh2motion_engine.animations_listing_step.apply_model_variation_pelvis_position_scale(pelvis_position_scale)
       this.mesh2motion_engine.animations_listing_step.apply_model_variation_arm_extension(expand_arms)

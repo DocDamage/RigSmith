@@ -3,12 +3,13 @@ import { run_skin_weight_job, serialize_geometry, serialize_hierarchy, type Skin
 import { SkinWeightWorkerClient } from '../../solvers/SkinWeightWorkerClient.ts'
 import { Utility } from '../../Utilities.ts'
 import { WeightPaintManager } from '../weight-painting/WeightPaintManager.ts'
+import { repair_automatic_humanoid_skin } from '../../solvers/HumanoidSkinRepair.ts'
 import { type ManualWeightOverrides } from '../weight-painting/interfaces/ManualWeightOverrides'
 
 import { Generators } from '../../Generators.ts'
 
 import { type BufferGeometry, type Material, type Object3D, type Skeleton, SkinnedMesh, Group, Uint16BufferAttribute, Float32BufferAttribute } from 'three'
-import { type SkeletonType } from '../../enums/SkeletonType.ts'
+import { SkeletonType } from '../../enums/SkeletonType.ts'
 
 // Note: EventTarget is a built-ininterface and do not need to import it
 export class StepWeightSkin extends EventTarget {
@@ -210,11 +211,15 @@ export class StepWeightSkin extends EventTarget {
 
       // create skined mesh from the geometry and material
       const temp_skinned_mesh: SkinnedMesh = this.create_skinned_mesh(geometry_data, associated_material, idx)
+      if (this.skeleton_type === SkeletonType.Human) {
+        temp_skinned_mesh.userData.rigsmith_manual_weights = (this.manual_weight_overrides?.get(idx)?.size ?? 0) > 0
+        repair_automatic_humanoid_skin(temp_skinned_mesh)
+      }
       this.skinned_meshes.push(temp_skinned_mesh) // add to skinned meshes references
 
       // re-generate the weight painted mesh display if needed
       if (regenerate_weight_painted_mesh) {
-        const weight_painted_mesh = Generators.create_weight_painted_mesh(final_skin_indices, geometry_data)
+        const weight_painted_mesh = Generators.create_weight_painted_mesh(Array.from(geometry_data.getAttribute('skinIndex').array), geometry_data)
         weight_painted_mesh.userData.geometry_index = idx
         weight_painted_mesh.userData.weight_painted = true
         weight_painted_mesh.name = `Weight Painted Mesh ${idx}`

@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Bone, BufferGeometry, CylinderGeometry, Group, Mesh, Object3D } from 'three'
+import { Bone, BufferGeometry, CylinderGeometry, Float32BufferAttribute, Group, Mesh, Object3D, Vector3 } from 'three'
 import { SkeletonType } from '../enums/SkeletonType.ts'
 import SkinningAlgorithm from './SkinningAlgorithm.ts'
 import { run_skin_weight_job, serialize_geometry, serialize_hierarchy, type SkinWeightJobInput } from './SkinWeightJob.ts'
 import { SkinWeightJobSuperseded, SkinWeightWorkerClient } from './SkinWeightWorkerClient.ts'
+import { WeightCalculator } from './WeightCalculator.ts'
+import { WeightSmoother } from './WeightSmoother.ts'
 
 /** A small humanoid-ish armature under a transformed parent, plus a non-bone child, like a real edit armature. */
 function create_armature (): { armature: Object3D, root: Bone } {
@@ -65,6 +67,63 @@ function create_job (geometries: BufferGeometry[]): { job: SkinWeightJobInput, r
 }
 
 describe('SkinWeightJob', () => {
+  it('keeps the belt and lower leg assigned and blends both thighs at the inseam', () => {
+    const { root } = create_armature()
+    const pelvis = root.getObjectByName('pelvis') as Bone
+    const left = root.getObjectByName('thigh_l') as Bone
+    const right = left.clone()
+    right.name = 'thigh_r'
+    right.position.x *= -1
+    pelvis.add(right)
+    const belt = pelvis.getWorldPosition(pelvis.position.clone())
+    const shin = root.getObjectByName('calf_l')!.getWorldPosition(belt.clone())
+    const left_seam = root.localToWorld(new Vector3(0.004, 0.88, 0))
+    const right_seam = root.localToWorld(new Vector3(-0.004, 0.88, 0))
+    const geometry = new BufferGeometry().setAttribute('position', new Float32BufferAttribute([
+      ...belt.toArray(), ...shin.toArray(), ...left_seam.toArray(), ...right_seam.toArray()
+    ], 3))
+    const bones = [root, pelvis, left, right, root.getObjectByName('spine_01') as Bone]
+    const solver = new WeightCalculator(bones, geometry, SkeletonType.Human)
+    solver.initialize_caches()
+    const indices: number[] = []
+    const weights: number[] = []
+    solver.calculate_median_bone_weights(indices, weights)
+    expect(bones[indices[0]]).toBe(pelvis)
+    expect(weights[0]).toBe(1)
+    expect(bones[indices[4]]).toBe(left)
+    expect(weights[4]).toBe(1)
+
+    const influence = (vertex: number, bone: Bone): number => {
+      const start = vertex * 4
+      const slot = indices.slice(start, start + 4).findIndex(index => bones[index] === bone)
+      return slot === -1 ? 0 : weights[start + slot]
+    }
+    for (const bone of [pelvis, left, right]) {
+      const left_weight = influence(2, bone)
+      const right_weight = influence(3, bone)
+      expect(left_weight).toBeGreaterThan(0)
+      expect(right_weight).toBeGreaterThan(0)
+      expect(Math.abs(left_weight - right_weight)).toBeLessThan(0.1)
+    }
+  })
+
+  it('smooths torso weights across shared corners in an unindexed mesh', () => {
+    const { root } = create_armature()
+    const pelvis = root.getObjectByName('pelvis') as Bone
+    const spine = root.getObjectByName('spine_01') as Bone
+    const geometry = new BufferGeometry().setAttribute('position', new Float32BufferAttribute([
+      0, 0, 0, 0, 1, 0, 1, 0, 0,
+      1, 0, 0, 1, -1, 0, 2, -1, 0
+    ], 3))
+    const indices = [1, 2, 1, 1, 1, 1].flatMap(bone => [bone, 0, 0, 0])
+    const weights = [1, 1, 1, 1, 1, 1].flatMap(weight => [weight, 0, 0, 0])
+    new WeightSmoother(geometry, [root, pelvis, spine]).smooth_bone_weight_boundaries(indices, weights)
+
+    expect(weights.slice(8, 12)).toEqual([0.5, 0.5, 0, 0])
+    expect(weights.slice(12, 16)).toEqual(weights.slice(8, 12))
+    expect(weights.slice(16, 20)).toEqual([0.75, 0.25, 0, 0])
+  })
+
   it('serializes the ancestor chain and the full subtree, keeping traverse order', () => {
     const { root } = create_armature()
     const { nodes, root_index } = serialize_hierarchy(root)
