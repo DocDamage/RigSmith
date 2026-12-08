@@ -1,5 +1,6 @@
 import { BufferAttribute, BufferGeometry, Float32BufferAttribute } from 'three'
 import { SimplifyModifier } from 'three/addons/modifiers/SimplifyModifier.js'
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
 
 export interface MeshRepairAttribute {
   name: string
@@ -32,17 +33,18 @@ export async function run_mesh_repair_kernel (request: MeshRepairRequest): Promi
   if (request.indices !== null) {
     geometry.setIndex(new BufferAttribute(request.indices, 1))
   }
-  const position = geometry.getAttribute('position')
+  // Non-indexed Meshy geometry often repeats every vertex per face. Weld it first
+  // so removal targets refer to true distinct vertices, not expanded triangles.
+  const input = geometry.getIndex() === null ? mergeVertices(geometry) : geometry
+  const position = input.getAttribute('position')
   if (position === undefined) throw new Error('Mesh repair requires position data.')
-  const triangleCount = geometry.index !== null
-    ? Math.floor(geometry.index.count / 3)
-    : Math.floor(position.count / 3)
+  const triangleCount = Math.floor((input.getIndex()?.count ?? position.count) / 3)
   const requested = Math.max(256, Math.min(triangleCount, Math.floor(request.targetTriangles)))
   const removedVertices = Math.max(0, Math.floor(position.count * (1 - requested / Math.max(1, triangleCount))))
 
   const simplified = requested < triangleCount
-    ? await new SimplifyModifier().modify(geometry, removedVertices)
-    : geometry
+    ? await new SimplifyModifier().modify(input, removedVertices)
+    : input
   const resultIndex = simplified.getIndex()
   if (resultIndex === null || resultIndex.count < 3) {
     throw new Error('Mesh simplification returned no triangles.')
