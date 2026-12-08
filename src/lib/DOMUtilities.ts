@@ -38,7 +38,7 @@ interface DownloadControlConfig {
 export class DOMUtilities {
   static readonly top_nav_links: TopNavLinksConfig = {
     support_href: 'https://support.mesh2motion.org',
-    github_href: 'https://github.com/DocDamage/mesh2motion-app',
+    github_href: 'https://github.com/DocDamage/RigSmith',
     github_icon_src: '../images/github-white-icon.png'
   }
 

@@ -4,7 +4,7 @@
 
 **Prepared for:** Doc  
 **Date:** December 7, 2026  
-**Repository:** [DocDamage/mesh2motion-app](https://github.com/DocDamage/mesh2motion-app)  
+**Repository:** [DocDamage/RigSmith](https://github.com/DocDamage/RigSmith)<br>
 **Verified main commit:** `342da14956893dab0d2a4687588c2ce09f423e01`  
 **Status:** Proposed design. No application code, dependencies, or repository files were changed. No runtime validation has been performed.
 
@@ -505,7 +505,7 @@ Product facts are sourced here; the implementation architecture above is a propo
 - **U2 — Public contact implementation reference:** [README](https://github.com/thecodebrozilla/FootContactCurves/blob/main/README.md), [MIT license](https://github.com/thecodebrozilla/FootContactCurves/blob/main/LICENSE). The published detection algorithm was reviewed; no claim of tested browser parity is made.
 - **U3 — Melee Trace:** [Fab listing](https://www.fab.com/listings/62565d62-8067-4c34-a3b2-19f74ef6f857), [official repository](https://github.com/rlewicki/MeleeTrace), [wiki](https://github.com/rlewicki/MeleeTrace/wiki), [MIT license](https://github.com/rlewicki/MeleeTrace/blob/master/LICENSE).
 - **U4 — Hyper scope and version context:** [linked Fab listing](https://www.fab.com/listings/36478bd2-e827-4381-9b82-c3e20a3c59b0), [publisher combat documentation](https://gamesbyhyper.com/docs/combat/combat-framework/), [current publisher product page](https://gamesbyhyper.com/product/combat-framework/).
-- **U5 — Existing stack:** [pinned application package](https://github.com/DocDamage/mesh2motion-app/blob/342da14956893dab0d2a4687588c2ce09f423e01/package.json).
+- **U5 — Existing stack:** [pinned application package](https://github.com/DocDamage/RigSmith/blob/342da14956893dab0d2a4687588c2ce09f423e01/package.json).
 - **U6 — Browser collision runtime:** [Rapier JavaScript setup](https://rapier.rs/docs/user_guides/javascript/getting_started_js/), [project overview and Apache 2.0 license statement](https://www.rapier.rs/docs/).
 - **U7 — Collision queries:** [Rapier scene queries](https://rapier.rs/docs/user_guides/javascript/scene_queries/).
 - **U8 — Character movement:** [Rapier character controller](https://rapier.rs/docs/user_guides/javascript/character_controller/).
@@ -514,4 +514,4 @@ Product facts are sourced here; the implementation architecture above is a propo
 - **U11 — Secondary-motion reference:** [KawaiiPhysics pinned README](https://github.com/pafuhana1213/KawaiiPhysics/blob/82fd57ec0efd761f38218260de58007f2690206b/README.md), [pinned MIT license](https://github.com/pafuhana1213/KawaiiPhysics/blob/82fd57ec0efd761f38218260de58007f2690206b/LICENSE).
 
 
-- **U12 — Automation integration candidates:** [Mesh2Motion existing auto mapper](https://github.com/DocDamage/mesh2motion-app/blob/342da14956893dab0d2a4687588c2ce09f423e01/src/retarget/bone-automap/BoneAutoMapper.ts), [FootContactCurves](https://github.com/thecodebrozilla/FootContactCurves), [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh), [glTF Transform](https://gltf-transform.dev/), [glTF Validator](https://github.com/KhronosGroup/glTF-Validator). Use project-specific tests and audit versions/licenses before integration.
+- **U12 — Automation integration candidates:** [Mesh2Motion existing auto mapper](https://github.com/DocDamage/RigSmith/blob/342da14956893dab0d2a4687588c2ce09f423e01/src/retarget/bone-automap/BoneAutoMapper.ts), [FootContactCurves](https://github.com/thecodebrozilla/FootContactCurves), [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh), [glTF Transform](https://gltf-transform.dev/), [glTF Validator](https://github.com/KhronosGroup/glTF-Validator). Use project-specific tests and audit versions/licenses before integration.
