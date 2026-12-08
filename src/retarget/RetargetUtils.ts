@@ -1,4 +1,4 @@
-import { type Scene, Group, Matrix4, Skeleton, Vector3, Quaternion, type SkinnedMesh, type Bone, type Object3D } from 'three'
+import { Group, Matrix4, Skeleton, Vector3, Quaternion, type SkinnedMesh, type Bone, type Object3D } from 'three'
 import { ModalDialog } from '../lib/ModalDialog.ts'
 import { type TrackNameParts } from './interfaces/TrackNameParts'
 import { type BoneRestTransform } from './interfaces/BoneRestTransform'
@@ -156,7 +156,7 @@ export class RetargetUtils {
    * Validates that the retargetable model contains SkinnedMeshes with bones
    * @returns true if valid SkinnedMeshes are found, false otherwise
    */
-  static validate_skinned_mesh_has_bones (retargetable_model: Scene, show_error: boolean = true): boolean {
+  static validate_skinned_mesh_has_bones (retargetable_model: Object3D, show_error: boolean = true): boolean {
     // Collect all SkinnedMeshes
     let has_skinned_mesh_with_bones = false
     retargetable_model.traverse((child) => {
@@ -184,7 +184,7 @@ export class RetargetUtils {
    * @param target_armature user-uploaded rig
    * @returns boolean indicating if the bone names are identical
    */
-  static are_source_and_target_bones_identical (source_armature: Group, target_armature: Scene): boolean {
+  static are_source_and_target_bones_identical (source_armature: Group, target_armature: Object3D): boolean {
     // if there is no target armature at all, return false
     if (!this.validate_skinned_mesh_has_bones(target_armature, false)) {
       return false

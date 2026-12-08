@@ -292,6 +292,15 @@ export class StepWeightPainting extends EventTarget {
     this.engine.reset_weights_to_auto()
   }
 
+  /** Strokes since the step began (or since its last "clear") can be undone. */
+  public can_undo_weight_paint_stroke (): boolean {
+    return this.weight_paint_manager?.can_undo_since(this.weight_paint_clear_marker) ?? false
+  }
+
+  public can_redo_weight_paint_stroke (): boolean {
+    return this.weight_paint_manager?.can_redo_since(this.weight_paint_clear_marker) ?? false
+  }
+
   public undo_weight_paint_stroke (): void {
     if (this.weight_paint_manager === null) { return }
     if (!this.weight_paint_manager.can_undo_since(this.weight_paint_clear_marker)) { return }
@@ -1045,7 +1054,7 @@ function write_weight_color (
   const t = Math.min(1, Math.max(0, weight))
 
   let red = 0
-  let green = 0
+  let green: number
   let blue = 0
   if (t < 0.25) {
     green = t / 0.25

@@ -89,6 +89,12 @@ export class WeightPaintEditTools extends EventTarget {
     this.update_ui()
   }
 
+  public redo_stroke (): void {
+    if (!this.manager.redo()) { return }
+    this.dispatchEvent(new CustomEvent('weightPaintChanged'))
+    this.update_ui()
+  }
+
   public clear (): void {
     this.manager.clear()
     this.dispatchEvent(new CustomEvent('weightPaintChanged'))

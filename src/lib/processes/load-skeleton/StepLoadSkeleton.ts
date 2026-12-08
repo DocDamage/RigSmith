@@ -146,6 +146,23 @@ export class StepLoadSkeleton extends EventTarget {
     return this.hand_skeleton_type()
   }
 
+  /**
+   * Puts back the template, hand and scale choices of a saved rig session. Call after
+   * begin(); then reload_active_skeleton() loads the skeleton with these choices.
+   */
+  public apply_saved_choices (skeleton_type: SkeletonType, hand_type: HandSkeletonType, scale: number): void {
+    this.set_hand_skeleton_type(hand_type)
+    this.skeleton_scale_percentage = scale
+    if (this.ui.dom_scale_skeleton_input !== null) {
+      this.ui.dom_scale_skeleton_input.value = String(scale)
+    }
+    if (this.ui.dom_scale_skeleton_percentage_display !== null) {
+      this.ui.dom_scale_skeleton_percentage_display.textContent = `${Math.round(scale * 100)}%`
+    }
+    // also rebuilds the preview skeleton, at the scale set above
+    this.select_skeleton_type_in_ui(skeleton_type)
+  }
+
   public reload_active_skeleton (): void {
     const rig_file = RigConfig.rig_file_for(this.skeleton_type())
     if (rig_file !== undefined) {

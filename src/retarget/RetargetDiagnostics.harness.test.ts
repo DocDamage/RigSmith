@@ -39,7 +39,7 @@ describe('RetargetDiagnostics against known-good rigs', () => {
   // jsdom, so GLTFLoader's onLoad never fires. The Mixamo rig is enough of a baseline.
 
   it('reports a clean rest pose for the Mixamo sample rig', async () => {
-    const scene = await load_glb('static/test-files/retarget testing/mixamo-sample-rig.glb')
+    const scene = await load_glb('tests/fixtures/models/retarget testing/mixamo-sample-rig.glb')
     scene.updateMatrixWorld(true)
     RetargetUtils.reset_skinned_mesh_to_rest_pose(scene)
 
@@ -60,7 +60,7 @@ describe('RetargetDiagnostics against known-good rigs', () => {
   // the armature node above the bones. If clone_skeleton's native Skeleton.pose() folds
   // that transform into the root bone's LOCAL, the fidelity check must light up.
   it('detects a corrupted rest pose when the armature carries a rotation', async () => {
-    const scene = await load_glb('static/test-files/retarget testing/mixamo-sample-rig.glb')
+    const scene = await load_glb('tests/fixtures/models/retarget testing/mixamo-sample-rig.glb')
 
     // author the rig the way a Z-up tool would export it
     const armature: Object3D | undefined = scene.children.find((c) => c.name.toLowerCase().includes('armature'))

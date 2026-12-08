@@ -5,9 +5,7 @@ import { type FBXResults } from './interfaces/FBXResults'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { DOMUtilities } from '../../DOMUtilities.ts'
 
-import { Scene } from 'three/src/scenes/Scene.js'
-import { Mesh } from 'three/src/objects/Mesh.js'
-import { BufferGeometry, Group, type Material, type Object3D } from 'three'
+import { BufferGeometry, Group, Mesh, Scene, type Material, type Object3D } from 'three'
 import { ModalDialog } from '../../ModalDialog.ts'
 import { Utility } from '../../Utilities.ts'
 import { ModelCleanupUtility } from './ModelCleanupUtility.ts'
@@ -15,6 +13,7 @@ import { ModelAnalysisReport } from './ModelAnalysisReport.ts'
 import { type ModelImportAnalysis } from './interfaces/ModelImportAnalysis'
 import { type SceneSnapshot } from './interfaces/SceneSnapshot'
 import { PlatformUtils } from '../../PlatformUtils.ts'
+import { type LiveModelSource } from '../../session/RigSessionAutosave.ts'
 
 // Note: EventTarget is a built-ininterface and do not need to import it
 export class StepLoadModel extends EventTarget {
@@ -25,13 +24,16 @@ export class StepLoadModel extends EventTarget {
   private final_mesh_data: Scene = new Scene() // mesh data used when creating the skinned mesh
 
   // model data used for retargeting process. Only used during retargeting processes
-  private final_retargetable_model_data: Scene = new Scene()
+  private final_retargetable_model_data: Scene | Group = new Scene()
   private debug_model_loading: boolean = false
 
   private model_display_name: string = 'Imported Model'
 
   // file the user picked, only used for labeling the analysis report
   private source_file_name: string = 'Unknown file'
+
+  // what the current model was loaded from, so an autosaved session can load it again
+  private model_source: LiveModelSource | null = null
 
   // diagnostic snapshot of what the file contained vs. what import produced
   private import_analysis: ModelImportAnalysis | null = null
@@ -64,7 +66,7 @@ export class StepLoadModel extends EventTarget {
    * Skinned mesh data that will be used for retargeting
    * @returns Loaded Skinned mesh data that will be used for retargeting
    */
-  public get_final_retargetable_model_data (): Scene {
+  public get_final_retargetable_model_data (): Scene | Group {
     return this.final_retargetable_model_data
   }
 
@@ -73,7 +75,7 @@ export class StepLoadModel extends EventTarget {
     return clean !== '' ? clean : 'Custom Character'
   }
 
-  private calculate_geometry_and_materials (scene_to_analyze: Scene): void {
+  private calculate_geometry_and_materials (scene_to_analyze: Scene | Group): void {
     // clear geometry and material list in case we run this again
     // this empties the array in place, and doesn't need to create a new array
     this.geometry_list.length = 0
@@ -131,7 +133,7 @@ export class StepLoadModel extends EventTarget {
     if (this.ui.dom_upload_model_button !== null) {
       // handle file upload
       this.ui.dom_upload_model_button.addEventListener('change', (event: Event) => {
-        const file = event.target.files[0]
+        const file = (event.target as HTMLInputElement | null)?.files?.[0]
         if (file === undefined) return
         this.load_uploaded_file(file)
       })
@@ -147,7 +149,7 @@ export class StepLoadModel extends EventTarget {
 
     if (this.ui.dom_load_model_debug_checkbox !== null) {
       this.ui.dom_load_model_debug_checkbox.addEventListener('change', (event: Event) => {
-        const debug_mode = event.target.checked
+        const debug_mode = (event.target as HTMLInputElement).checked
         this.debug_model_loading = debug_mode
       })
     }
@@ -155,13 +157,10 @@ export class StepLoadModel extends EventTarget {
     if (this.ui.dom_load_model_button !== null) {
       this.ui.dom_load_model_button.addEventListener('click', () => {
         // get currently selected option out of the model-selection drop-down
-        const model_selection = document.querySelector('#model-selection')
+        const model_selection = document.querySelector<HTMLSelectElement>('#model-selection')
 
         if (model_selection !== null) {
-          const file_name = model_selection.options[model_selection.selectedIndex].value
-          const file_extension: string = Utility.get_file_extension(file_name)
-          this.source_file_name = file_name.split('/').pop() ?? file_name
-          this.load_model_file(file_name, file_extension, true)
+          this.load_reference_model(model_selection.options[model_selection.selectedIndex].value)
         }
       })
     }
@@ -195,6 +194,27 @@ export class StepLoadModel extends EventTarget {
     window.addEventListener('drop', (event: DragEvent) => { event.preventDefault() })
   }
 
+  /** Loads one of the bundled reference models from the drop-down (a static file path). */
+  public load_reference_model (file_path: string): void {
+    const file_extension: string = Utility.get_file_extension(file_path)
+    this.source_file_name = file_path.split('/').pop() ?? file_path
+    this.model_source = { kind: 'reference', path: file_path }
+    this.load_model_file(file_path, file_extension, true)
+  }
+
+  /** Loads a model again from where an earlier load got it (used to restore a saved session). */
+  public load_model_source (source: LiveModelSource): void {
+    if (source.kind === 'file') {
+      this.load_uploaded_file(source.file)
+    } else {
+      this.load_reference_model(source.path)
+    }
+  }
+
+  public get_model_source (): LiveModelSource | null {
+    return this.model_source
+  }
+
   public load_uploaded_file (file: File): void {
     const file_extension: string = Utility.get_file_extension(file.name).toLowerCase()
     if (!['glb', 'fbx', 'zip'].includes(file_extension)) {
@@ -203,6 +223,7 @@ export class StepLoadModel extends EventTarget {
     }
 
     this.source_file_name = file.name
+    this.model_source = { kind: 'file', file }
 
     const reader = new FileReader()
     reader.readAsDataURL(file)
@@ -264,7 +285,7 @@ export class StepLoadModel extends EventTarget {
       this.load_fbx_file(model_file_path)
     } else if (file_extension === 'glb') {
       this.gltf_loader.load(model_file_path as string, (gltf) => {
-        const loaded_scene: Scene = gltf.scene
+        const loaded_scene: Group = gltf.scene
         this.process_loaded_scene(loaded_scene)
       })
     } else if (file_extension === 'zip') {
@@ -312,7 +333,7 @@ export class StepLoadModel extends EventTarget {
       } catch (err) {
         // if no GLTF file found, or other error, show dialog
         console.error('Failed to load model from ZIP:', err)
-        new ModalDialog('Failed to load model from ZIP: ', err?.message || err).show()
+        new ModalDialog('Failed to load model from ZIP: ', err instanceof Error ? err.message : String(err)).show()
       }
     }
 
@@ -338,7 +359,7 @@ export class StepLoadModel extends EventTarget {
     }
   }
 
-  private process_loaded_scene (loaded_scene: Scene): void {
+  private process_loaded_scene (loaded_scene: Scene | Group): void {
     // capture the file contents before any cleanup/normalization runs. this has to
     // happen first because the steps below mutate geometry that is shared with the
     // scene the loader handed us
@@ -356,7 +377,7 @@ export class StepLoadModel extends EventTarget {
     })
 
     // strip out things differently if we need to preserve skinned meshes or regular meshes
-    let clean_scene_with_only_models: Scene
+    let clean_scene_with_only_models: Scene | Group
     if (this.preserve_skinned_mesh) {
       // need to be careful with cleaning up and skeleton data. it can break the hierarchy
       // and mess up the skinned mesh and exports. So for now, just keep everything
@@ -438,7 +459,7 @@ export class StepLoadModel extends EventTarget {
     this.dispatchEvent(new CustomEvent('modelLoaded'))
   }
 
-  private build_import_analysis (imported_snapshot: SceneSnapshot, processed_scene: Scene): ModelImportAnalysis {
+  private build_import_analysis (imported_snapshot: SceneSnapshot, processed_scene: Scene | Group): ModelImportAnalysis {
     return {
       source_name: this.source_file_name,
       imported: imported_snapshot,

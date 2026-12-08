@@ -48,6 +48,11 @@ export class CustomDAELoader extends EventDispatcher {
       this.loader.load(
         dae_url,
         (collada) => {
+          if (collada === null) {
+            onError?.(new Error('ColladaLoader could not parse the DAE file'))
+            URL.revokeObjectURL(dae_url)
+            return
+          }
           const loaded_scene = collada.scene
 
           console.log('DAE model loaded from ZIP:', loaded_scene)
@@ -68,7 +73,8 @@ export class CustomDAELoader extends EventDispatcher {
       }
     }
     // cleanup error handler
-    this.loader.manager.onError = null
+    // restore a no-op handler (null would throw the next time the manager reports an error)
+    this.loader.manager.onError = () => {}
   }
 
   /**
@@ -101,7 +107,7 @@ export class CustomDAELoader extends EventDispatcher {
             const decoded = decodeURIComponent(nameOnly)
             fileMap[decoded] = buffer
             fileMap[decoded.toLowerCase()] = buffer
-          } catch {}
+          } catch { /* not a valid URI escape; keep the raw name */ }
         }
       }
     })
@@ -122,7 +128,7 @@ export class CustomDAELoader extends EventDispatcher {
         try {
           const decoded = decodeURIComponent(name_only)
           buffer = file_map[decoded] || file_map[decoded.toLowerCase()]
-        } catch {}
+        } catch { /* not a valid URI escape; keep the raw name */ }
       }
       if (buffer) {
         let mime = 'application/octet-stream'
@@ -130,7 +136,7 @@ export class CustomDAELoader extends EventDispatcher {
         else if (/\.jpe?g$/i.test(name_only)) mime = 'image/jpeg'
         else if (/\.webp$/i.test(name_only)) mime = 'image/webp'
         else if (/\.dae$/i.test(name_only)) mime = 'model/vnd.collada+xml'
-        const blob = new Blob([buffer], { type: mime })
+        const blob = new Blob([buffer as Uint8Array<ArrayBuffer>], { type: mime })
         return URL.createObjectURL(blob)
       }
       return url

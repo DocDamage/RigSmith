@@ -20,11 +20,12 @@ Try it live: https://app.mesh2motion.org/
 
 ## Usage
 There are instructions built into the web application, but this is the general flow of how to use it:
-1. Import a 3d model of your choosing (currently only supports GLB/GLTF format)
-2. Pick what type of skeleton that the 3d model will use
-3. Modify the skeleton to fit inside of the model (optionally test the results)
-4. Test out various animations to see the results.
-5. Select which animations you want to use, then export (currently only GLB/GLTF supported format)
+1. Import a GLB or FBX model in the Auto-Rigger. For a glTF or COLLADA model with separate textures or buffers, put the `.gltf` or `.dae` and its dependencies in a ZIP archive and upload the archive.
+2. Choose a skeleton and fit it to the model with joint markers or the Pro mode bone controls.
+3. Preview the rig and open the character in Studio.
+4. Play and select animations, then download the character as GLB or FBX.
+
+The Auto-Rigger saves the unfinished rig in your browser. Choose **Resume** after reopening the page to recover the saved model, joint placement, and painted weights. Use `Ctrl`/`Cmd` + `Z` to undo and `Ctrl`/`Cmd` + `Shift` + `Z` to redo in the active editor.
 
 ## Building and running locally
 The main dependency you need is Node.js. I am using 24, but other versions probably work fine too. Open you command line tool to the directory this readme is in. Run ths following commands to start the web server.
@@ -36,6 +37,11 @@ The main dependency you need is Node.js. I am using 24, but other versions proba
 We mostly just have typescript for this project, which web browsers cannot just read, so we need to do a build step to get everything ready for deploying. This project uses Vite for the web server and builder. See the vite.config.js for more info. This command will create a "dist" folder with all the files to serve to the web:
 
     npm run build
+
+## Development references
+
+- [Testing and CI guide](TESTING.md)
+- [Universal Motion and Combat design](docs/Mesh2Motion_Universal_Motion_and_Combat_Design_UPDATED.md)
 
 ## Running in Docker
 If you don't want to modify your local file system, you can alternitvely build and run the project from Docker. Make sure you have Docker and Docker Compose installed. Navigate your command line tool to this directory where your Dockerfile is at. Make sure Docker is actually started and running before you run this command.

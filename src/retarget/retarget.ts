@@ -1,5 +1,5 @@
 import { Mesh2MotionEngine } from '../Mesh2MotionEngine.ts'
-import { type Group, type Scene, Vector3 } from 'three'
+import { type Group, type Object3D, Vector3 } from 'three'
 import { StepLoadSourceSkeleton } from './steps/StepLoadSourceSkeleton.ts'
 import { StepLoadTargetModel } from './steps/StepLoadTargetModel.ts'
 import { StepBoneMapping } from './steps/StepBoneMapping.ts'
@@ -103,7 +103,7 @@ class RetargetModule {
 
     // Listen for target model (user-uploaded) loaded
     this.step_load_target_model.addEventListener('target-model-loaded', () => {
-      const temp_target_armature: Scene | null = this.step_load_target_model.get_retargetable_meshes()
+      const temp_target_armature: Object3D | null = this.step_load_target_model.get_retargetable_meshes()
 
       if (temp_target_armature == null) {
         console.error('No retargetable meshes found in the uploaded model.')

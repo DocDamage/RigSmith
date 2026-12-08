@@ -156,9 +156,9 @@ export class StepExportToFile extends EventTarget {
 
       gltf_exporter.parse(
         exported_scene,
-        (result: ArrayBuffer) => {
-          // Handle the result of the export
-          if (result !== null) {
+        (result: ArrayBuffer | Record<string, unknown>) => {
+          // Handle the result of the export (binary: true always yields an ArrayBuffer)
+          if (result instanceof ArrayBuffer) {
             const cleaned_result = GlbSkinCleanupService.remove_skin_skeleton_properties(result)
             this.save_array_buffer(cleaned_result, `${file_name}.glb`)
             resolve() // Resolve the promise when the export is complete
@@ -221,6 +221,7 @@ export class StepExportToFile extends EventTarget {
 
   // used for FBX exporter to turn content into a byte array for saving
   private save_uint8_array (buffer: Uint8Array, filename: string): void {
-    this.save_file(new Blob([buffer], { type: 'application/octet-stream' }), filename)
+    // exporters always hand back a plain ArrayBuffer view, never a SharedArrayBuffer one
+    this.save_file(new Blob([buffer as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }), filename)
   }
 }

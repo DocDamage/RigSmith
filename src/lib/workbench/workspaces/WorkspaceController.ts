@@ -1,3 +1,4 @@
+import { type UndoTarget } from '../../history/CommandHistory.ts'
 import { type WorkbenchSession } from '../WorkbenchSession.ts'
 
 /**
@@ -6,6 +7,8 @@ import { type WorkbenchSession } from '../WorkbenchSession.ts'
  */
 export interface WorkspaceController {
   render: (body: HTMLElement) => void
+  /** The undo stack keyboard undo/redo should act on while this tab is showing, if any. */
+  history?: () => UndoTarget | null
 }
 
 export function escape_html (text: string): string {

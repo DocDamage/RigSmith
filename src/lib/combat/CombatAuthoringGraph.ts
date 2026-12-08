@@ -238,6 +238,10 @@ export class CombatAuthoringGraph {
     return this.undoStack.length > 0
   }
 
+  public can_redo (): boolean {
+    return this.redoStack.length > 0
+  }
+
   public undo (): boolean {
     const prev = this.undoStack.pop()
     if (prev === undefined) return false
@@ -254,7 +258,8 @@ export class CombatAuthoringGraph {
     return true
   }
 
-  public add_action_node (node: Partial<CombatGraphNode> & { label: string, clipId: string }): CombatGraphNode {
+  public add_action_node (node: Partial<CombatGraphNode> & { label: string, clipId: string }, connect_from?: string): CombatGraphNode {
+    const previous = this.doc.nodes.find((candidate) => candidate.nodeId === connect_from)
     this.push_undo()
     const actionId = node.actionId ?? `act_${Math.random().toString(36).slice(2, 8)}`
     const created: CombatGraphNode = {
@@ -276,6 +281,7 @@ export class CombatAuthoringGraph {
       traceId: node.traceId ?? 'tr_main_weapon'
     }
     this.doc.nodes.push(created)
+    if (previous !== undefined) this.add_edge(previous, created)
     return created
   }
 
@@ -323,6 +329,16 @@ export class CombatAuthoringGraph {
       throw new Error('Both source and target nodes must exist in CombatGraphDocument.')
     }
     this.push_undo()
+    return this.add_edge(fromNode, toNode, options)
+  }
+
+  private add_edge (
+    fromNode: CombatGraphNode,
+    toNode: CombatGraphNode,
+    options?: Partial<Omit<CombatGraphEdge, 'edgeId' | 'fromNodeId' | 'toNodeId'>>
+  ): CombatGraphEdge {
+    const fromNodeId = fromNode.nodeId
+    const toNodeId = toNode.nodeId
     const edge: CombatGraphEdge = {
       edgeId: `edge_${fromNodeId}_${toNodeId}_${Math.random().toString(36).slice(2, 6)}`,
       fromNodeId,

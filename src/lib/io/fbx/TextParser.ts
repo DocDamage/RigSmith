@@ -94,7 +94,7 @@ class TextParser {
 
             } else if (matchProperty) {
 
-                scope.parseNodeProperty(line, matchProperty, split[++i]);
+                scope.parseNodeProperty(line, matchProperty, split[i + 1]);
 
             } else if (matchEnd) {
 
@@ -337,7 +337,7 @@ class TextParser {
         // ["Lcl Scaling", "Lcl Scaling", "", "A", "1,1,1" ]
         const props = propValue.split('",').map(function (prop: any) {
 
-            return prop.trim().replace(/^\"/, '').replace(/\s/, '_');
+            return prop.trim().replace(/^"/, '').replace(/\s/, '_');
 
         });
 

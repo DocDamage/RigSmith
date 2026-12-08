@@ -416,6 +416,18 @@ export class StepEditSkeleton extends EventTarget {
     this.weight_paint_tools.undo_stroke()
   }
 
+  public redo_weight_paint_stroke (): void {
+    this.weight_paint_tools.redo_stroke()
+  }
+
+  public can_undo_bone_transformation (): boolean {
+    return this.undo_redo_system.can_undo()
+  }
+
+  public can_redo_bone_transformation (): boolean {
+    return this.undo_redo_system.can_redo()
+  }
+
   public clear_weight_paint (): void {
     this.weight_paint_tools.clear()
   }
@@ -602,7 +614,6 @@ export class StepEditSkeleton extends EventTarget {
   private create_threejs_skeleton_object (): Skeleton {
     // create skeleton and helper to visualize
     this.threejs_skeleton = Generators.create_skeleton(this.edited_armature.children[0])
-    this.threejs_skeleton.name = 'Editing Skeleton'
 
     // update the world matrix for the skeleton
     // without this the skeleton helper won't appear when the bones are first loaded
@@ -659,7 +670,7 @@ export class StepEditSkeleton extends EventTarget {
   public calculate_bone_hover_effect (event: MouseEvent | PointerEvent, camera: PerspectiveCamera, hover_distance: number): Bone | null {
     // create a raycaster to detect the bone that is being hovered over
     // we will only have a hover effect if the mouse is close enough to the bone
-    const [closest_bone, closest_bone_index, closest_distance] =
+    const [closest_bone, _closest_bone_index, closest_distance] =
       Utility.raycast_closest_bone_test(camera, event, this.threejs_skeleton)
 
     // only do selection if we are close

@@ -42,6 +42,7 @@ export class MixamoMarkerOverlay {
   private orbit_controls: OrbitControls | undefined
 
   private on_markers_updated: ((markers: MixamoMarkers) => void) | null = null
+  private on_drag_state: ((dragging: boolean) => void) | null = null
 
   constructor (
     private readonly viewport_element: HTMLElement,
@@ -78,6 +79,11 @@ export class MixamoMarkerOverlay {
 
   public set_on_markers_updated (cb: (markers: MixamoMarkers) => void): void {
     this.on_markers_updated = cb
+  }
+
+  /** Called with true when a marker drag starts and false when it ends (e.g. for undo). */
+  public set_on_drag_state (cb: (dragging: boolean) => void): void {
+    this.on_drag_state = cb
   }
 
   public initialize_for_mesh (mesh_root: Object3D, existing_skeleton?: Skeleton): void {
@@ -153,6 +159,19 @@ export class MixamoMarkerOverlay {
 
   public get_markers (): MixamoMarkers | null {
     return this.markers
+  }
+
+  /**
+   * Moves markers to saved positions (e.g. from a restored session). Keys that aren't
+   * markers, or aren't given, are left where they are. Needs initialize_for_mesh() first.
+   */
+  public set_marker_positions (positions: Partial<Record<string, [number, number, number]>>): void {
+    if (this.markers === null) return
+    for (const { key } of MARKER_DESCRIPTORS) {
+      const position = positions[key]
+      if (position !== undefined) this.markers[key].fromArray(position)
+    }
+    this.update_screen_positions()
   }
 
   public get_mesh_bounds (): Box3 {
@@ -273,6 +292,7 @@ export class MixamoMarkerOverlay {
         event.stopPropagation()
         this.active_drag_key = desc.key
         pin.classList.add('is-dragging')
+        this.on_drag_state?.(true)
         if (this.orbit_controls !== undefined) {
           this.orbit_controls.enabled = false
         }
@@ -317,6 +337,7 @@ export class MixamoMarkerOverlay {
       const pin = this.pin_elements.get(this.active_drag_key)
       pin?.classList.remove('is-dragging')
       this.active_drag_key = null
+      this.on_drag_state?.(false)
       if (this.orbit_controls !== undefined) {
         this.orbit_controls.enabled = true
       }

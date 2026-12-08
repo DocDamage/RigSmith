@@ -112,7 +112,7 @@ export class ProceduralWingTailSystem {
     const phase = timeSeconds * config.flapFrequencyHz * Math.PI * 2
     const lagPhase = phase - config.tipFollowThroughLag * Math.PI
 
-    let strokeAngle = 0
+    let strokeAngle: number
     let foldFactor = 0
     let spreadFactor = config.fingerSpreadAmount
 

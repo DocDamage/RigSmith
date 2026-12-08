@@ -1,4 +1,4 @@
-import { Bone, Matrix4, Skeleton, type Object3D, type Scene, type SkinnedMesh } from 'three'
+import { Bone, Matrix4, Skeleton, type Object3D, type SkinnedMesh } from 'three'
 import { type RootBoneChain } from './interfaces/RootBoneChain'
 
 /**
@@ -14,7 +14,7 @@ export class MultiRootSkeletonResolver {
    * Detects whether the model contains more than one disconnected bone
    * hierarchy. Returns all root bone chains found.
    */
-  public static find_root_bone_chains (model: Scene): RootBoneChain[] {
+  public static find_root_bone_chains (model: Object3D): RootBoneChain[] {
     const root_bones: Bone[] = this.find_root_bones(model)
 
     return root_bones.map((root_bone) => {
@@ -40,7 +40,7 @@ export class MultiRootSkeletonResolver {
   /**
    * True when the model has more than one disconnected bone hierarchy.
    */
-  public static has_multiple_root_bones (model: Scene): boolean {
+  public static has_multiple_root_bones (model: Object3D): boolean {
     return this.find_root_bones(model).length > 1
   }
 
@@ -53,7 +53,7 @@ export class MultiRootSkeletonResolver {
    * This must run before the model is added to the render scene and before
    * skeleton helpers or animation retargeting reference the bones.
    */
-  public static keep_single_root_bone (model: Scene, kept_root_uuid: string): void {
+  public static keep_single_root_bone (model: Object3D, kept_root_uuid: string): void {
     const chains: RootBoneChain[] = this.find_root_bone_chains(model)
     const kept_chain = chains.find((chain) => chain.root_bone.uuid === kept_root_uuid)
 
@@ -137,7 +137,7 @@ export class MultiRootSkeletonResolver {
    * referenced by a SkinnedMesh skeleton are considered, so unrelated
    * decoration objects do not create phantom hierarchies.
    */
-  private static find_root_bones (model: Scene): Bone[] {
+  private static find_root_bones (model: Object3D): Bone[] {
     const root_bones: Bone[] = []
 
     model.traverse((child: Object3D) => {

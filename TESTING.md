@@ -1,28 +1,31 @@
 # Testing Guide
 
-This project uses [Vitest](https://vitest.dev/) for unit testing.
+Run these checks from the repository root using the Node.js version in `.nvmrc`.
 
-The only tests that are done currently are for the retargeting area. There are many permutations for the bone mappings, so this helps speed up testing all these scenarios. There aren't that many of them, so I am not running those as part of any build pipelines. 
+```sh
+npm ci
+npm run typecheck
+npm test -- --run
+npm run lint:ci
+npm run build
+git diff --exit-code -- src/player/player-runtime.bundle.js
+```
 
-    npm test
+GitHub Actions runs these checks for pushes to `main` and pull requests targeting `main`. If the build updates `src/player/player-runtime.bundle.js`, include the regenerated bundle with the player changes. `npm run lint:ci` checks the full codebase and enforces the warning cap in `package.json`.
 
+## Browser tests
 
-## Current Test Coverage
+Vitest also runs Playwright tests for exported standalone player packages and the Auto-Rigger workflow, including marker undo and redo, draft recovery, skinning in a worker, and animated GLB export. The export test checks the downloaded asset with the Khronos glTF Validator.
 
-- ✅ `BoneCategoryMapper`
-  - Torso bones mapping
-  - Arm bones mapping
-  - Hand bones mapping
-  - Leg bones mapping
-  - Wing bones mapping
-  - Tail bones mapping
-  - Unknown bones mapping
-  - Edge cases (empty arrays, case sensitivity, special characters)
+The tests look for a locally installed Chromium-family browser or a Playwright-managed Chromium. Set `M2M_E2E_BROWSER` to an executable path to select a specific browser. Browser tests skip locally if none is found and fail in CI if the browser is missing.
 
-## Configuration
+```sh
+npm test -- --run src/e2e src/player/StandalonePlayer.e2e.test.ts
+```
 
-Testing configuration is in `vitest.config.ts`:
+## Focused work
 
-- **Environment**: jsdom (for DOM-related code)
-- **Globals**: Enabled (no need to import describe/it/expect in every file)
-- **Coverage**: v8 provider with text, JSON, and HTML reporters
+- Run `npm test` for watch mode, or `npm test -- --run <path>` for a one-off run of matching tests.
+- Run `npm run test:coverage -- --run` for V8 coverage reports.
+- Find Vitest defaults in `vitest.config.ts`. Tests default to jsdom and browser suites launch Chromium from the Node environment.
+- Find models for automated tests and manual upload checks in `tests/fixtures/models/`. Vite deploys `static/`, which contains the animation library and models the app loads at runtime.

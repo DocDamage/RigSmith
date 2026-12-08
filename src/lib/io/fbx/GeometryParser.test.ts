@@ -49,7 +49,6 @@ describe('GeometryParser skin weights', () => {
 
     // vertex 1 (second corner of the face) keeps both of its real influences
     const vertex_one_indices = buffers.weightsIndices.slice(4, 8)
-    const vertex_one_weights = buffers.vertexWeights.slice(4, 8)
     expect(vertex_one_indices).toContain(0)
     expect(vertex_one_indices).toContain(2)
 

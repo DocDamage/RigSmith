@@ -50,9 +50,9 @@ export class CustomViewHelper extends Object3D {
   private readonly dummy = new Object3D()
   private readonly orthoCamera = new OrthographicCamera(-2, 2, 2, -2, 0, 4)
   private readonly geometry: CylinderGeometry
-  private readonly xAxis: Mesh
-  private readonly yAxis: Mesh
-  private readonly zAxis: Mesh
+  private readonly xAxis: Mesh<CylinderGeometry, MeshBasicMaterial>
+  private readonly yAxis: Mesh<CylinderGeometry, MeshBasicMaterial>
+  private readonly zAxis: Mesh<CylinderGeometry, MeshBasicMaterial>
   private readonly posXAxisHelper: Sprite
   private readonly posYAxisHelper: Sprite
   private readonly posZAxisHelper: Sprite
@@ -161,7 +161,7 @@ export class CustomViewHelper extends Object3D {
     if (intersects.length > 0) {
       const intersection = intersects[0]
       const object = intersection.object
-      this.prepare_animation_data(object, this.center)
+      this.prepare_animation_data(object as Sprite, this.center) // interactiveObjects only holds sprites
       this.animating = true
       return true
     } else {

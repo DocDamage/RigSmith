@@ -1,4 +1,3 @@
-import { StringStreamHandler } from "three/examples/jsm/libs/fflate.module.js";
 
 /**
  * PlatformManager class

@@ -3,7 +3,6 @@ import { ModelPreviewDisplay } from './enums/ModelPreviewDisplay'
 import { ProcessStep } from './enums/ProcessStep'
 import { TransformSpace } from './enums/TransformSpace'
 import { Utility } from './Utilities'
-import { ModelCleanupUtility } from './processes/load-model/ModelCleanupUtility'
 import { ModelAnalysisReport } from './processes/load-model/ModelAnalysisReport'
 import { DownloadSuccessDialog } from './components/download-success/DownloadSuccessDialog'
 import { ModalDialog } from './ModalDialog.ts'
@@ -67,13 +66,13 @@ export class EventListeners {
 
   public addEventListeners (): void {
     // monitor theme changes
-    this.bootstrap.theme_manager.addEventListener('theme-changed', (event: any) => {
+    this.bootstrap.theme_manager.addEventListener('theme-changed', () => {
       this.bootstrap.regenerate_floor_grid()
     })
 
     this.bootstrap.load_skeleton_step.addEventListener('skeletonLoaded', () => {
       this.bootstrap.edit_skeleton_step.load_original_armature_from_model(this.bootstrap.load_skeleton_step.armature())
-      this.bootstrap.process_step = this.bootstrap.process_step_changed(ProcessStep.EditSkeleton)
+      this.bootstrap.process_step_changed(ProcessStep.EditSkeleton)
     })
 
     this.bootstrap.edit_skeleton_step.addEventListener('weightPaintModeChanged', (event: Event) => {
@@ -90,7 +89,7 @@ export class EventListeners {
     this.bootstrap.edit_skeleton_step.addEventListener('weightPaintChanged', () => {
       if (this.bootstrap.process_step === ProcessStep.EditSkeleton &&
         this.bootstrap.mesh_preview_display_type === ModelPreviewDisplay.WeightPainted) {
-        this.bootstrap.regenerate_weight_painted_preview_mesh()
+        void this.bootstrap.regenerate_weight_painted_preview_mesh()
       }
     })
     this.bootstrap.weight_painting_step.addEventListener('weightPaintModeChanged', () => {
@@ -112,7 +111,7 @@ export class EventListeners {
 
       // Refresh weight painting if in weight painted mode
       if (this.bootstrap.mesh_preview_display_type === ModelPreviewDisplay.WeightPainted) {
-        this.bootstrap.regenerate_weight_painted_preview_mesh()
+        void this.bootstrap.regenerate_weight_painted_preview_mesh()
       }
     })
 
@@ -138,7 +137,7 @@ export class EventListeners {
 
     // listen for view helper changes
     document.getElementById('view-control-hitbox')?.addEventListener('pointerdown', (event: PointerEvent) => {
-      if (this.bootstrap.view_helper.handleClick(event)) {
+      if (this.bootstrap.view_helper?.handleClick(event) === true) {
         event.stopPropagation()
         event.preventDefault()
       }
@@ -408,13 +407,13 @@ export class EventListeners {
       // if we are editing skeleton and viewing weight painted mesh, refresh the weight painting
       if (this.bootstrap.process_step === ProcessStep.EditSkeleton &&
         this.bootstrap.mesh_preview_display_type === ModelPreviewDisplay.WeightPainted) {
-        this.bootstrap.regenerate_weight_painted_preview_mesh()
+        void this.bootstrap.regenerate_weight_painted_preview_mesh()
       }
     })
 
     this.bootstrap.load_model_step.addEventListener('modelLoaded', () => {
       this.bootstrap.edit_skeleton_step.reset_weight_paint_overrides()
-      this.bootstrap.process_step = this.bootstrap.process_step_changed(ProcessStep.LoadSkeleton)
+      this.bootstrap.process_step_changed(ProcessStep.LoadSkeleton)
     })
 
     this.bootstrap.ui.dom_bind_pose_button?.addEventListener('click', () => {
@@ -444,7 +443,9 @@ export class EventListeners {
     })
 
     document.querySelector<HTMLButtonElement>('#mx-marker-reset')?.addEventListener('click', () => {
-      this.bootstrap.mixamo_marker_overlay?.reset_markers(this.bootstrap.edit_skeleton_step.skeleton())
+      this.bootstrap.editor_history.record_marker_edit(() => {
+        this.bootstrap.mixamo_marker_overlay?.reset_markers(this.bootstrap.edit_skeleton_step.skeleton())
+      })
     })
 
     document.querySelector<HTMLButtonElement>('#mx-marker-next')?.addEventListener('click', () => {
@@ -483,15 +484,15 @@ export class EventListeners {
 
     // rotate model after loading it in to orient it correctly
     this.bootstrap.ui.dom_rotate_model_x_button?.addEventListener('click', () => {
-      ModelCleanupUtility.rotate_model_geometry(this.bootstrap.load_model_step.model_meshes(), 'x', 90)
+      this.bootstrap.editor_history.rotate_model('x')
     })
 
     this.bootstrap.ui.dom_rotate_model_y_button?.addEventListener('click', () => {
-      ModelCleanupUtility.rotate_model_geometry(this.bootstrap.load_model_step.model_meshes(), 'y', 90)
+      this.bootstrap.editor_history.rotate_model('y')
     })
 
     this.bootstrap.ui.dom_rotate_model_z_button?.addEventListener('click', () => {
-      ModelCleanupUtility.rotate_model_geometry(this.bootstrap.load_model_step.model_meshes(), 'z', 90)
+      this.bootstrap.editor_history.rotate_model('z')
     })
 
     // show a breakdown of what was found in the imported file
@@ -501,26 +502,17 @@ export class EventListeners {
 
     // Reset model position to import state
     this.bootstrap.ui.dom_reset_model_position_button?.addEventListener('click', () => {
-      this.bootstrap.load_model_step.reset_model_position()
+      this.bootstrap.editor_history.reset_model_position()
     })
 
     // Auto-align model to floor
     this.bootstrap.ui.dom_auto_align_model_button?.addEventListener('click', () => {
-      // move the mesh geometry data to the floor
-      const mesh_data = this.bootstrap.load_model_step.model_meshes()
-      ModelCleanupUtility.move_model_to_floor(mesh_data)
-
-      // move the transform widget to reset it to the new position on the canvas
-      const py = mesh_data.position.y
-      if (py !== 0) {
-        ModelCleanupUtility.translate_model_vertices(mesh_data, 0, py, 0)
-        mesh_data.position.setY(0)
-      }
+      this.bootstrap.editor_history.align_model_to_floor()
     })
 
     this.bootstrap.ui.dom_show_skeleton_checkbox?.addEventListener('click', (event: MouseEvent) => {
       if (this.bootstrap.skeleton_helper !== undefined) {
-        this.bootstrap.skeleton_helper.visible = event.target.checked
+        this.bootstrap.skeleton_helper.visible = (event.target as HTMLInputElement).checked
       } else {
         console.warn('Skeleton helper is undefined, so we cannot show it')
       }
@@ -586,15 +578,15 @@ export class EventListeners {
 
     // going back to load skeleton step from edit skeleton step
     this.bootstrap.ui.dom_back_to_load_skeleton_button?.addEventListener('click', () => {
-      this.bootstrap.process_step = this.bootstrap.process_step_changed(ProcessStep.LoadSkeleton)
+      this.bootstrap.process_step_changed(ProcessStep.LoadSkeleton)
     })
 
     this.bootstrap.ui.dom_back_to_load_model_button?.addEventListener('click', () => {
-      this.bootstrap.process_step = this.bootstrap.process_step_changed(ProcessStep.LoadModel)
+      this.bootstrap.process_step_changed(ProcessStep.LoadModel)
     })
 
     this.bootstrap.ui.dom_transform_type_radio_group?.addEventListener('change', (event: Event) => {
-      const radio_button_selected: string | null = event.target?.value
+      const radio_button_selected: string | null = (event.target as HTMLInputElement | null)?.value ?? null
 
       if (radio_button_selected === null) {
         console.warn('Null radio button selected for transform type change')
@@ -605,7 +597,7 @@ export class EventListeners {
     })
 
     this.bootstrap.ui.dom_transform_space_radio_group?.addEventListener('change', (event: Event) => {
-      const radio_button_selected: string | null = event.target?.value
+      const radio_button_selected: string | null = (event.target as HTMLInputElement | null)?.value ?? null
 
       if (radio_button_selected === null) {
         console.warn('Null radio button selected for transform space change')
@@ -617,7 +609,7 @@ export class EventListeners {
 
     // changing the 3d model preview while editing the skeleton bones
     this.bootstrap.ui.dom_mesh_preview_group?.addEventListener('change', (event: Event) => {
-      const radio_button_selected: string | null = event.target?.value
+      const radio_button_selected: string | null = (event.target as HTMLInputElement | null)?.value ?? null
 
       if (radio_button_selected === null) {
         console.warn('Null radio button selected for mesh preview type change')
@@ -650,44 +642,7 @@ export class EventListeners {
     document.addEventListener('keydown', sync_shift_pick_cursor)
     document.addEventListener('keyup', sync_shift_pick_cursor)
 
-    // Keyboard shortcuts for undo/redo
-    document.addEventListener('keydown', (event: KeyboardEvent) => {
-      const is_edit_step = this.bootstrap.process_step === ProcessStep.EditSkeleton
-      const is_weight_painting_step = this.bootstrap.process_step === ProcessStep.WeightPainting
-
-      // Only handle keyboard shortcuts in these steps
-      if (!is_edit_step && !is_weight_painting_step) {
-        return
-      }
-
-      // Define undo/redo shortcut conditions
-      // Ctrl+Z or Cmd+Z for undo
-      // Ctrl+Y, Cmd+Y, Ctrl+Shift+Z, or Cmd+Shift+Z for redo
-      const is_undo_shortcut_pressed = (event.ctrlKey || event.metaKey) && event.key === 'z' && !event.shiftKey
-      const is_redo_shortcut_pressed = (event.ctrlKey || event.metaKey) && (event.key === 'y' || (event.key === 'z' && event.shiftKey))
-
-      if (is_undo_shortcut_pressed) {
-        event.preventDefault()
-        if (is_edit_step) {
-          if (this.bootstrap.edit_skeleton_step.is_weight_painting_enabled() &&
-            this.bootstrap.edit_skeleton_step.weight_paint_manager.can_undo()) {
-            this.bootstrap.edit_skeleton_step.undo_weight_paint_stroke()
-          } else {
-            this.bootstrap.edit_skeleton_step.undo_bone_transformation()
-          }
-        } else if (is_weight_painting_step) {
-          this.bootstrap.weight_painting_step.undo_weight_paint_stroke()
-        }
-      }
-
-      if (is_redo_shortcut_pressed) {
-        event.preventDefault()
-        if (is_edit_step) {
-          this.bootstrap.edit_skeleton_step.redo_bone_transformation()
-        } else if (is_weight_painting_step) {
-          this.bootstrap.weight_painting_step.redo_weight_paint_stroke()
-        }
-      }
-    })
+    // undo/redo shortcuts go to whichever editor is in front (see EditorHistory)
+    this.bootstrap.history.attach_keyboard(document)
   }
 }

@@ -39,7 +39,7 @@ export class ExtremityWeightCorrector {
    * Modifies skin_indices in place. Runs before smoothing so the corrected
    * assignments are what the smoother sees.
    */
-  public apply_extremity_weight_correction (skin_indices: number[], skin_weights: number[]): void {
+  public apply_extremity_weight_correction (skin_indices: number[], _skin_weights: number[]): void {
     const vertex_count = this.geometry.attributes.position.array.length / 3
 
     // Cache the bone axis (start joint + direction toward child) for each

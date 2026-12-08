@@ -202,6 +202,7 @@ export class StepExportRetargetedAnimations extends EventTarget {
   }
 
   private save_uint8_array (buffer: Uint8Array, filename: string): void {
-    this.save_file(new Blob([buffer], { type: 'application/octet-stream' }), filename)
+    // exporters always hand back a plain ArrayBuffer view, never a SharedArrayBuffer one
+    this.save_file(new Blob([buffer as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }), filename)
   }
 }

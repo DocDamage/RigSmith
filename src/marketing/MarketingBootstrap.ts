@@ -97,7 +97,7 @@ export class MarketingBootstrap {
     const anim_list = document.querySelector<HTMLElement>('#animations-items')
     anim_list?.addEventListener('click', (event) => {
       const play_btn = (event.target as HTMLElement | null)?.closest('button[data-action="play-animation"]')
-      if (play_btn === null) return
+      if (play_btn === null || play_btn === undefined) return
       const card = play_btn.closest('.anim-item, .anim-custom-item') as HTMLElement | null
       if (card === null) return
       anim_list.querySelectorAll('.anim-item.is-playing, .anim-custom-item.is-playing')
@@ -308,4 +308,4 @@ export class MarketingBootstrap {
 
 
 // instantiate the class to setup event listeners
-const app = new MarketingBootstrap()
+new MarketingBootstrap()

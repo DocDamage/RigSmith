@@ -1,6 +1,7 @@
 import { NonDestructiveAnimationStack } from '../../animation-editor/NonDestructiveAnimationStack.ts'
 import { AnimationRepairAssistant } from '../../asset-analysis/AnimationRepairAssistant.ts'
 import { PoseAdapter } from '../../motion-runtime/PoseBuffer.ts'
+import { type UndoTarget } from '../../history/CommandHistory.ts'
 import { type WorkbenchSession } from '../WorkbenchSession.ts'
 import { escape_html, render_shared_timeline, type WorkspaceController } from './WorkspaceController.ts'
 
@@ -11,6 +12,30 @@ export class AnimationEditorWorkspace implements WorkspaceController {
 
   constructor (session: WorkbenchSession) {
     this.session = session
+  }
+
+  /** Layer edits of the clip being edited (the same stack the Undo button reverts). */
+  public history (): UndoTarget | null {
+    const stack = this.session.editor.animationStacks.get(this.session.get_editor_clip_id() ?? 'active_clip')
+    if (stack === undefined) return null
+    const after_change = (message: string): void => {
+      this.session.sync_animation_stacks_to_project()
+      this.session.log(message) // re-renders the tab
+    }
+    return {
+      can_undo: () => stack.can_undo(),
+      can_redo: () => stack.can_redo(),
+      undo: () => {
+        if (!stack.undo()) return false
+        after_change('Undid non-destructive animation stack edit.')
+        return true
+      },
+      redo: () => {
+        if (!stack.redo()) return false
+        after_change('Redid non-destructive animation stack edit.')
+        return true
+      }
+    }
   }
 
   public render (body: HTMLElement): void {

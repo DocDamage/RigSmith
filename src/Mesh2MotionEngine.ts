@@ -37,19 +37,20 @@ import { TransformSpace } from './lib/enums/TransformSpace.ts'
 import { ThemeManager } from './lib/ThemeManager.ts'
 import { SettingsDropdownManager } from './lib/SettingsDropdownManager.ts'
 import { ModalDialog } from './lib/ModalDialog.ts'
-import { ModelCleanupUtility } from './lib/processes/load-model/ModelCleanupUtility.ts'
 import { SceneEnvironmentManager } from './lib/SceneEnvironmentManager.ts'
-import { CameraShake } from './lib/CameraShake.ts'
+import { EditorViewport } from './lib/EditorViewport.ts'
+import { EditorExportService } from './lib/processes/export-to-file/EditorExportService.ts'
 import { DOMUtilities } from './lib/DOMUtilities.ts'
 import { PlatformManager } from './lib/PlatformManager.ts'
 import { NetworkStatusManager } from './lib/NetworkStatusManager.ts'
 import { ProModeManager } from './lib/ProModeManager.ts'
-import { MotionCombatWorkbench } from './lib/workbench/MotionCombatWorkbench.ts'
-import { ExportHierarchyService } from './lib/processes/export-to-file/ExportHierarchyService.ts'
-import { ExportAnimationCleanupService } from './lib/processes/export-to-file/ExportAnimationCleanupService.ts'
-import { GlbSkinCleanupService } from './lib/processes/export-to-file/GlbSkinCleanupService.ts'
-import { RiggedCharacterStore } from './lib/RiggedCharacterStore.ts'
+import { WorkbenchLauncher } from './lib/workbench/WorkbenchLauncher.ts'
 import { type HandSkeletonType } from './lib/enums/SkeletonType.ts'
+import { HistoryManager } from './lib/history/HistoryManager.ts'
+import { EditorHistory } from './lib/history/EditorHistory.ts'
+
+import { RiggingWorkflow } from './lib/RiggingWorkflow.ts'
+export type { ProcessStepChange } from './lib/RiggingWorkflow.ts'
 
 export class Mesh2MotionEngine {
   public readonly camera = Generators.create_camera()
@@ -62,7 +63,12 @@ export class Mesh2MotionEngine {
   public readonly mesh_drag_bone_placement: MeshDragBonePlacement
   public readonly mixamo_marker_overlay: MixamoMarkerOverlay | null = null
 
-  public view_helper: CustomViewHelper | undefined // mini 3d view to help orient orthographic views
+  /** Runs after the rigged character is stored for the Studio, before the page navigates there. */
+  public before_autorig_handoff: (() => Promise<void>) | null = null
+
+  public get view_helper (): CustomViewHelper | undefined {
+    return this.scene_environment.get_view_helper()
+  }
 
   // has UI elements on the HTML page that we will reference/use
   public scene: Scene
@@ -77,10 +83,20 @@ export class Mesh2MotionEngine {
   public animations_listing_step: StepAnimationsListing
   public download_settings: DownloadSettings
   public file_export_step: StepExportToFile
+  private readonly export_service: EditorExportService
 
   // for looking at specific bones
-  public process_step: ProcessStep = ProcessStep.LoadModel
+  private readonly workflow: RiggingWorkflow
+
+  public get process_step (): ProcessStep {
+    return this.workflow.process_step
+  }
+
+  public get step_events (): EventTarget {
+    return this.workflow.step_events
+  }
   public skeleton_helper: CustomSkeletonHelper | undefined = undefined
+
   public debugging_visual_object: Group = new Group()
 
   // when editing the skeleton, what type of mesh will we see
@@ -88,15 +104,16 @@ export class Mesh2MotionEngine {
   public transform_controls_type: TransformControlType = TransformControlType.Translation
   public transform_space_type: TransformSpace = TransformSpace.Global
 
-  private readonly clock = new THREE.Clock()
-  private readonly frame_listeners: Array<(delta_time: number) => void> = []
-
   // pages that animate their own model (like the Composer) provide it here, so shared controls like wireframe find it
   private active_skinned_meshes_provider: (() => THREE.SkinnedMesh[]) | null = null
   private readonly scene_environment: SceneEnvironmentManager
   private readonly eventListeners: EventListeners
-  private readonly camera_shake: CameraShake
-  public readonly workbench: MotionCombatWorkbench
+  private readonly viewport: EditorViewport
+  public readonly workbench: WorkbenchLauncher // code-split: loads the real workbench on first open
+
+  /** App-wide undo/redo: routes Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y to the editor in front. */
+  public readonly history = new HistoryManager()
+  public readonly editor_history: EditorHistory
 
   constructor () {
     this.initialize_shared_dom_mounts()
@@ -106,9 +123,6 @@ export class Mesh2MotionEngine {
     new NetworkStatusManager();
 
     this.eventListeners = new EventListeners(this)
-    // helps resolve requestAnimationFrame calling animate() with wrong context
-    this.animate = this.animate.bind(this)
-    this.camera_shake = new CameraShake(this.camera)
 
     this.scene = new Scene()
     this.theme_manager = new ThemeManager()
@@ -124,6 +138,7 @@ export class Mesh2MotionEngine {
     this.animations_listing_step = new StepAnimationsListing(this.theme_manager)
     this.download_settings = new DownloadSettings()
     this.file_export_step = new StepExportToFile()
+    this.export_service = new EditorExportService(this.download_settings, this.file_export_step)
     this.mesh_drag_bone_placement = new MeshDragBonePlacement(
       this.camera,
       this.edit_skeleton_step,
@@ -143,7 +158,8 @@ export class Mesh2MotionEngine {
 
     this.settings_dropdown_manager = new SettingsDropdownManager(this.scene_environment)
 
-    this.setup_environment()
+    this.scene_environment.setup_environment()
+    this.viewport = new EditorViewport(this.renderer, this.scene, this.camera, this.scene_environment)
     const viewport_stage = document.getElementById('viewport-stage')
     if (viewport_stage !== null && document.body.classList.contains('mx-create-page')) {
       this.mixamo_marker_overlay = new MixamoMarkerOverlay(viewport_stage, this.camera)
@@ -157,57 +173,33 @@ export class Mesh2MotionEngine {
         }
       })
     }
+    this.workflow = new RiggingWorkflow(this, () => { this.dispose_skeleton_helper() })
     this.eventListeners.addEventListeners()
-    this.workbench = new MotionCombatWorkbench({
+    this.workbench = new WorkbenchLauncher({
       get_scene: () => this.scene,
       get_active_skinned_meshes: () => this.active_skinned_meshes(),
       get_active_clips: () => this.animations_listing_step.get_loaded_clips_map(),
       get_current_clip_id: () => this.animations_listing_step.get_current_playing_id(),
       get_skeleton_type: () => this.load_skeleton_step.skeleton_type(),
       get_attached_props: () => this.animations_listing_step.get_attached_props(),
-      export_baked_clip: async (clip, format, fileName, meshes = this.active_skinned_meshes()) => {
-        if (meshes.length === 0) throw new Error('No active skinned meshes to export.')
-        const exportFormat = format === 'fbx' ? 'fbx' : 'glb'
-        const exportScene = ExportHierarchyService.clone_character_scene(meshes)
-        const cleanedClips = [clip.clone()]
-        ExportAnimationCleanupService.clean_clips_for_export(cleanedClips, exportScene.children, {
-          fps: this.download_settings.export_fps(),
-          keyframe_reduction: this.download_settings.keyframe_reduction()
-        })
-        await this.file_export_step.export_scene(
-          exportScene,
-          cleanedClips,
-          fileName,
-          exportFormat as never,
-          this.download_settings.fbx_export_preset()
-        )
+      export_baked_clip: async (clip, format, name, meshes = this.active_skinned_meshes()) => {
+        await this.export_service.export_baked_clip(clip, format, name, meshes)
       },
-      build_character_glb_bytes: async (clips, meshes) => {
-        if (meshes.length === 0) return null
-        const exportScene = ExportHierarchyService.clone_character_scene(meshes)
-        const allClips = clips.map((clip) => clip.clone())
-        ExportAnimationCleanupService.clean_clips_for_export(allClips, exportScene.children, {
-          fps: this.download_settings.export_fps(),
-          keyframe_reduction: this.download_settings.keyframe_reduction()
-        })
-        const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
-        const rawBuffer = await new Promise<ArrayBuffer>((resolve, reject) => {
-          new GLTFExporter().parse(
-            exportScene,
-            (res) => {
-              if (res instanceof ArrayBuffer) resolve(res)
-              else reject(new Error('GLTFExporter did not return binary ArrayBuffer'))
-            },
-            (err) => reject(err instanceof Error ? err : new Error(String(err))),
-            { binary: true, onlyVisible: false, embedImages: true, animations: allClips }
-          )
-        })
-        return new Uint8Array(GlbSkinCleanupService.remove_skin_skeleton_properties(rawBuffer))
-      }
+      build_character_glb_bytes: (clips, meshes) => this.export_service.build_character_glb_bytes(clips, meshes)
     })
+    this.editor_history = new EditorHistory(this)
     this.workbench.mount()
-    this.process_step = this.process_step_changed(ProcessStep.LoadModel)
-    this.animate() // start the render loop which will continue rendering the scene
+    this.process_step_changed(ProcessStep.LoadModel)
+    this.viewport.start((delta_time) => {
+      if (this.process_step === ProcessStep.AnimationsListing) {
+        this.animations_listing_step.frame_change(delta_time)
+      } else if (this.process_step === ProcessStep.WeightPainting) {
+        this.weight_painting_step.frame_change(delta_time)
+      }
+    }, (delta_time) => {
+      this.workbench.frame_change(delta_time)
+      this.mixamo_marker_overlay?.update_screen_positions()
+    })
     this.inject_build_version()
     this.setup_tooltips()
     ProModeManager.getInstance().addEventListener('pro-mode-changed', () => {
@@ -235,8 +227,8 @@ export class Mesh2MotionEngine {
   // then the branch we used to build. This comes from Cloudflare build process
   private inject_build_version (): void {
     if (this.ui.dom_build_version !== null) {
-      const commit_sha: string = window.CLOUDFLARE_COMMIT_SHA.slice(0, 9)
-      const branch: string = window.CLOUDFLARE_BRANCH
+      const commit_sha: string = (window.CLOUDFLARE_COMMIT_SHA ?? '').slice(0, 9)
+      const branch: string = window.CLOUDFLARE_BRANCH ?? ''
 
       this.ui.dom_build_version.innerHTML = `git:${commit_sha}-${branch}`
     }
@@ -248,7 +240,7 @@ export class Mesh2MotionEngine {
 
   /** Trigger a gentle camera shake transition effect. */
   public shake_camera (intensity?: number, duration?: number): void {
-    this.camera_shake.start(intensity, duration)
+    this.viewport.shake_camera(intensity, duration)
   }
 
   public set_zoom_limits (min_distance: number, max_distance: number): void {
@@ -264,7 +256,7 @@ export class Mesh2MotionEngine {
    * Pages that drive their own animation (like the Composer) use this instead of a separate render loop.
    */
   public add_frame_listener (listener: (delta_time: number) => void): void {
-    this.frame_listeners.push(listener)
+    this.viewport.add_frame_listener(listener)
   }
 
   public set_active_skinned_meshes_provider (provider: () => THREE.SkinnedMesh[]): void {
@@ -287,11 +279,6 @@ export class Mesh2MotionEngine {
   public enable_orbit_controls (enabled: boolean): void {
     this.scene_environment.enable_orbit_controls(enabled)
   }
-
-  private setup_environment (): void {
-    this.scene_environment.setup_environment()
-    this.view_helper = this.scene_environment.get_view_helper()
-  } // end setup_environment()
 
   public regenerate_floor_grid (): void {
     this.scene_environment.regenerate_floor_grid()
@@ -410,7 +397,7 @@ export class Mesh2MotionEngine {
       throw new Error('No rigged meshes found to hand off to Studio.')
     }
 
-    const thumbnail_data_url = this.capture_viewport_thumbnail()
+    const thumbnail_data_url = this.viewport.capture_thumbnail()
     let expand_arms = 0
     if (this.mixamo_marker_overlay !== null) {
       const markers = this.mixamo_marker_overlay.get_markers()
@@ -422,161 +409,16 @@ export class Mesh2MotionEngine {
       }
     }
 
-    // Reset skeleton to clean bind pose before serializing GLB
-    meshes.forEach((mesh) => {
-      mesh.skeleton.pose()
-      mesh.updateMatrixWorld(true)
-    })
-
-    const objects_to_export = ExportHierarchyService.collect_objects_to_export(meshes, false)
-    const export_scene = new Scene()
-    const original_parents = new Map<THREE.Object3D, THREE.Object3D | null>()
-    objects_to_export.forEach((obj) => {
-      original_parents.set(obj, obj.parent)
-      export_scene.add(obj)
-    })
-
-    let glb_buffer: ArrayBuffer
-    try {
-      const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
-      glb_buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
-        const exporter = new GLTFExporter()
-        exporter.parse(
-          export_scene,
-          (result) => {
-            if (result instanceof ArrayBuffer) {
-              resolve(GlbSkinCleanupService.remove_skin_skeleton_properties(result))
-            } else {
-              reject(new Error('Expected binary GLB ArrayBuffer'))
-            }
-          },
-          (error) => { reject(error instanceof Error ? error : new Error(String(error))) },
-          { binary: true, onlyVisible: false, embedImages: true }
-        )
-      })
-    } finally {
-      objects_to_export.forEach((obj) => {
-        const parent = original_parents.get(obj)
-        if (parent != null) {
-          parent.add(obj)
-        } else {
-          export_scene.remove(obj)
-        }
-      })
-    }
-
-    await RiggedCharacterStore.save_handoff_and_library({
+    await this.export_service.save_studio_handoff(meshes, {
       name: this.load_model_step.get_source_display_name(),
       skeleton_type: this.load_skeleton_step.skeleton_type(),
       skeleton_scale: this.load_skeleton_step.skeleton_scale(),
-      glb_buffer,
       expand_arms,
       thumbnail_data_url
     })
 
+    await this.before_autorig_handoff?.()
     window.location.href = '/?tab=animations'
-  }
-
-  private capture_viewport_thumbnail (): string | undefined {
-    try {
-      this.renderer.render(this.scene, this.camera)
-      const src = this.renderer.domElement
-      if (src.width === 0 || src.height === 0) return undefined
-
-      const size = 192
-      const out = document.createElement('canvas')
-      out.width = size
-      out.height = size
-      const ctx = out.getContext('2d')
-      if (ctx === null) return undefined
-
-      // Center-crop a square out of the viewport canvas
-      const crop_side = Math.min(src.width, src.height)
-      const sx = (src.width - crop_side) * 0.5
-      const sy = (src.height - crop_side) * 0.5
-      ctx.fillStyle = '#242529'
-      ctx.fillRect(0, 0, size, size)
-      ctx.drawImage(src, sx, sy, crop_side, crop_side, 0, 0, size, size)
-      return out.toDataURL('image/jpeg', 0.82)
-    } catch {
-      return undefined
-    }
-  }
-
-  /**
-   * Loads an already-skinned custom character directly into the Studio Animations step.
-   */
-  public activate_custom_rigged_meshes (
-    skinned_meshes: THREE.SkinnedMesh[],
-    skeleton_type: SkeletonType,
-    skeleton_scale: number
-  ): void {
-    this.ui.hide_all_elements()
-    this.process_step = ProcessStep.AnimationsListing
-    this.show_animation_player(true)
-    this.transform_controls.detach()
-    this.transform_controls.enabled = false
-
-    this.remove_imported_model()
-    this.remove_skinned_meshes_from_scene()
-    this.load_skeleton_step.set_skeleton_type(skeleton_type)
-
-    skinned_meshes.forEach((mesh) => {
-      this.scene.add(mesh)
-    })
-
-    this.animations_listing_step.set_static_root_path('../')
-    this.animations_listing_step.begin(skeleton_type, skeleton_scale)
-    this.download_settings.update_download_settings_ui_visibility(skeleton_type)
-
-    if (skinned_meshes.length > 0) {
-      this.regenerate_skeleton_helper(skinned_meshes[0].skeleton)
-      this.sync_skeleton_helper_joint_visibility()
-      if (this.skeleton_helper !== undefined) {
-        this.skeleton_helper.hide()
-      }
-    }
-
-    if (this.ui.dom_show_skeleton_checkbox !== null) {
-      this.ui.dom_show_skeleton_checkbox.checked = false
-    }
-
-    this.update_a_pose_options_visibility()
-    this.animations_listing_step.load_and_apply_default_animation_to_skinned_mesh(skinned_meshes)
-  }
-
-  private sync_autorig_stepper (process_step: ProcessStep): void {
-    const stepper = document.querySelector<HTMLElement>('#mx-autorig-stepper')
-    if (stepper !== null) {
-      const normalized = process_step === ProcessStep.BindPose || process_step === ProcessStep.WeightPainting
-        ? ProcessStep.AnimationsListing
-        : process_step
-      const order = [
-        ProcessStep.LoadModel,
-        ProcessStep.LoadSkeleton,
-        ProcessStep.EditSkeleton,
-        ProcessStep.AnimationsListing
-      ]
-      const active_index = order.indexOf(normalized)
-      stepper.querySelectorAll<HTMLElement>('.mx-step-dot').forEach((dot) => {
-        const dot_step = dot.dataset.step as ProcessStep | undefined
-        const dot_index = dot_step !== undefined ? order.indexOf(dot_step) : -1
-        dot.classList.toggle('is-active', dot_step === normalized)
-        dot.classList.toggle('is-complete', active_index !== -1 && dot_index !== -1 && dot_index < active_index)
-      })
-    }
-
-    const tool_panel = document.querySelector<HTMLElement>('#tool-panel')
-    if (tool_panel !== null) {
-      const skel_type = this.load_skeleton_step.skeleton_type()
-      const is_non_human = skel_type !== SkeletonType.Human && skel_type !== SkeletonType.None
-      tool_panel.classList.toggle('mx-nonhuman-rig', is_non_human)
-    }
-
-    const lod_select = document.querySelector<HTMLSelectElement>('#mx-marker-lod')
-    if (lod_select !== null && process_step === ProcessStep.EditSkeleton) {
-      lod_select.value = this.load_skeleton_step.get_hand_skeleton_type()
-    }
   }
 
   public update_a_pose_options_visibility (): void {
@@ -612,18 +454,6 @@ export class Mesh2MotionEngine {
     this.transform_controls.enabled = true
   }
 
-  private bake_and_disable_model_gizmo (): void {
-    const mesh_data = this.load_model_step.model_meshes()
-    const pos = mesh_data.position
-    if (pos.x !== 0 || pos.y !== 0 || pos.z !== 0) {
-      ModelCleanupUtility.translate_model_vertices(mesh_data, pos.x, pos.y, pos.z)
-      mesh_data.position.set(0, 0, 0)
-    }
-    this.is_model_gizmo_active = false
-    this.transform_controls.detach()
-    this.transform_controls.enabled = false
-  }
-
   public handle_mesh_drag_mode_mouse_down (mouse_event: MouseEvent | PointerEvent): boolean {
     return this.mesh_drag_bone_placement.handle_mouse_down(mouse_event)
   }
@@ -641,7 +471,7 @@ export class Mesh2MotionEngine {
 
     if (this.process_step === ProcessStep.EditSkeleton &&
       this.mesh_preview_display_type === ModelPreviewDisplay.WeightPainted) {
-      this.regenerate_weight_painted_preview_mesh()
+      void this.regenerate_weight_painted_preview_mesh()
     }
   }
 
@@ -812,27 +642,20 @@ export class Mesh2MotionEngine {
     return this.mesh_drag_bone_placement.is_dragging()
   }
 
-  private update_current_process_step (process_step: ProcessStep): void {
-    switch (process_step) {
-      case ProcessStep.LoadModel:
-        this.process_step = ProcessStep.LoadModel
-        break
-      case ProcessStep.LoadSkeleton:
-        this.process_step = ProcessStep.LoadSkeleton
-        break
-      case ProcessStep.EditSkeleton:
-        this.process_step = ProcessStep.EditSkeleton
-        break
-      case ProcessStep.BindPose:
-        this.process_step = ProcessStep.BindPose
-        break
-      case ProcessStep.WeightPainting:
-        this.process_step = ProcessStep.WeightPainting
-        break
-      case ProcessStep.AnimationsListing:
-        this.process_step = ProcessStep.AnimationsListing
-        break
-    }
+  public process_step_changed (step: ProcessStep): ProcessStep {
+    return this.workflow.change(step)
+  }
+
+  public activate_custom_rigged_meshes (meshes: THREE.SkinnedMesh[], type: SkeletonType, scale: number): void {
+    this.workflow.activate_custom_rigged_meshes(meshes, type, scale)
+  }
+
+  public async regenerate_weight_painted_preview_mesh (): Promise<void> {
+    await this.workflow.regenerate_weight_painted_preview_mesh()
+  }
+
+  public setup_weight_skinning_config (): void {
+    this.workflow.setup_weight_skinning_config()
   }
 
   // the retargeting functionality also uses, so expose this out publicly
@@ -850,198 +673,6 @@ export class Mesh2MotionEngine {
     this.ui.dom_animation_player.style.display = 'none'
   }
 
-  public process_step_changed (process_step: ProcessStep): ProcessStep {
-    // we will have the current step turn on the UI elements it needs
-    this.ui.hide_all_elements()
-
-    // update the current process step variable
-    this.update_current_process_step(process_step)
-    this.sync_autorig_stepper(process_step)
-
-    // clean up things related to steps in since we can navigate back and forth
-    this.edit_skeleton_step.cleanup_on_exit_step()
-    this.weight_painting_step.cleanup_on_exit_step()
-    this.load_skeleton_step.dispose()
-    this.mixamo_marker_overlay?.set_visible(false)
-    if (process_step === ProcessStep.LoadModel || process_step === ProcessStep.LoadSkeleton) {
-      this.mixamo_marker_overlay?.clear_markers()
-    }
-
-    // the weight painting step also gets the timeline to scrub and slow down
-    // the test animation
-    if (process_step === ProcessStep.AnimationsListing || process_step === ProcessStep.WeightPainting) {
-      this.show_animation_player(true)
-    } else {
-      this.show_animation_player(false)
-    }
-
-    // bake model gizmo position into vertices before transitioning away from step 2
-    if (this.is_model_gizmo_active) {
-      this.bake_and_disable_model_gizmo()
-    }
-
-    // when we change steps, we are re-creating the skeleton and helper
-    // so the current transform control reference will be lost/give an error
-    this.transform_controls.detach()
-
-    /**********
-     * MAIN PROCESS FLOW LOGIC
-     * I am doing else if here since the bindpose step changes the step at the end
-     * we don't want to trigger the animation listing too early since it is the case after
-     *********/
-    if (this.process_step === ProcessStep.LoadModel) {
-      // reset the state in the case of coming back to this step
-      this.remove_imported_model()
-      this.load_model_step.clear_loaded_model_data()
-      this.load_model_step.begin()
-    }
-    else if (this.process_step === ProcessStep.LoadSkeleton) {
-      // if skeleton helper existed because we are going back to this
-      this.dispose_skeleton_helper()
-
-      // need to change the texture display to normal material in
-      this.mesh_preview_display_type = ModelPreviewDisplay.Textured
-      this.changed_model_preview_display(this.mesh_preview_display_type)
-
-      // initializing all the load skeleton step stuff
-      this.scene.add(this.load_model_step.model_meshes())
-
-      // enable model position gizmo so user can freely position the model (Pro mode)
-      this.enable_model_gizmo()
-      this.transform_controls.enabled = ProModeManager.getInstance().is_pro()
-
-      // finish initialization and add origin markers
-      // this needs to happen at the end since it is expecting the mesh data
-      this.load_skeleton_step.begin()
-    }
-    else if (this.process_step === ProcessStep.EditSkeleton) {
-      this.load_skeleton_step?.dispose()
-
-      this.regenerate_skeleton_helper(this.edit_skeleton_step.skeleton())
-      process_step = ProcessStep.EditSkeleton
-      this.edit_skeleton_step.begin(this.scene, this.load_skeleton_step.skeleton_type())
-
-      if (this.mixamo_marker_overlay !== null && this.load_skeleton_step.skeleton_type() === SkeletonType.Human) {
-        const had_markers = this.mixamo_marker_overlay.get_markers() !== null
-        if (!had_markers) {
-          this.mixamo_marker_overlay.initialize_for_mesh(
-            this.load_model_step.model_meshes(),
-            this.edit_skeleton_step.skeleton()
-          )
-        } else if (this.is_mixamo_marker_mode_active()) {
-          // Re-apply existing markers when reloading human LOD
-          this.mixamo_marker_overlay.apply_to_skeleton(this.edit_skeleton_step.skeleton())
-        }
-      }
-
-      if (this.is_mixamo_marker_mode_active() && this.mixamo_marker_overlay !== null) {
-        this.mixamo_marker_overlay.set_visible(true)
-        this.mesh_preview_display_type = ModelPreviewDisplay.Textured
-        this.transform_controls.detach()
-        this.transform_controls.enabled = false
-      } else {
-        this.mixamo_marker_overlay?.set_visible(false)
-        this.update_edit_bone_interaction_mode()
-        this.transform_controls.setMode(this.transform_controls_type) // 'translate', 'rotate'
-      }
-
-      this.sync_skeleton_helper_joint_visibility()
-
-      this.changed_model_preview_display(this.mesh_preview_display_type) // show weight painted mesh by default
-    }
-    else if (this.process_step === ProcessStep.BindPose) {
-      this.prepare_skinned_meshes_for_preview()
-      this.process_step_changed(ProcessStep.AnimationsListing)
-    }
-    else if (this.process_step === ProcessStep.WeightPainting) {
-      this.prepare_skinned_meshes_for_preview()
-      this.weight_painting_step.begin(
-        this.weight_skin_step.final_skinned_meshes(),
-        this.load_skeleton_step.skeleton_type(),
-        this.load_skeleton_step.skeleton_scale(),
-        this.edit_skeleton_step.weight_paint_manager,
-        this.animations_listing_step.get_animation_player()
-      )
-
-      const weight_skin_skeleton = this.weight_skin_step.skeleton()
-      if (weight_skin_skeleton !== undefined) {
-        this.regenerate_skeleton_helper(weight_skin_skeleton)
-      }
-      this.sync_skeleton_helper_joint_visibility()
-
-      // bones are visible by default in this step so picking and spotting
-      // deformation problems is easier; the timeline checkbox can hide them
-      if (this.ui.dom_show_skeleton_checkbox !== null) {
-        this.ui.dom_show_skeleton_checkbox.checked = true
-      }
-      if (this.skeleton_helper !== undefined) {
-        this.skeleton_helper.show()
-      }
-    }
-    else if (this.process_step === ProcessStep.AnimationsListing) {
-      this.process_step = ProcessStep.AnimationsListing
-
-      const active_skeleton_type: SkeletonType = this.load_skeleton_step.skeleton_type()
-      this.animations_listing_step.begin(active_skeleton_type, this.load_skeleton_step.skeleton_scale())
-
-      // download options for export currently will only work for humanoid skeletons
-      // since we will give options to change the bone names to other standard formats.
-      this.download_settings.update_download_settings_ui_visibility(active_skeleton_type)
-
-      // update reference of skeleton helper to use the final skinned mesh
-      this.regenerate_skeleton_helper(this.weight_skin_step.skeleton())
-      this.sync_skeleton_helper_joint_visibility()
-
-      // hide skeleton by default in animations listing step
-      if (this.ui.dom_show_skeleton_checkbox !== null) {
-        this.ui.dom_show_skeleton_checkbox.checked = false
-      }
-
-      // Show/hide A-Pose correction options based on skeleton type
-      this.update_a_pose_options_visibility()
-
-      this.animations_listing_step.load_and_apply_default_animation_to_skinned_mesh(this.weight_skin_step.final_skinned_meshes())
-
-      if (this.skeleton_helper !== undefined) {
-        this.skeleton_helper.hide() // hide skeleton helper in animations listing step
-      }
-    }
-
-    return this.process_step
-  } // end process_step_changed()
-
-
-  private animate (): void {
-    requestAnimationFrame(this.animate)
-    const delta_time: number = this.clock.getDelta()
-
-    this.scene_environment.frame_change()
-
-    // camera shake effect
-    this.camera_shake.update(delta_time)
-
-    // if we are in the animation listing step, we can call
-    // render/update functions in that
-    if (this.process_step === ProcessStep.AnimationsListing) {
-      this.animations_listing_step.frame_change(delta_time)
-    } else if (this.process_step === ProcessStep.WeightPainting) {
-      this.weight_painting_step.frame_change(delta_time)
-    }
-
-    this.frame_listeners.forEach((listener) => { listener(delta_time) })
-    this.workbench.frame_change(delta_time)
-
-    this.mixamo_marker_overlay?.update_screen_positions()
-
-    this.renderer.render(this.scene, this.camera)
-
-    // view helper
-    this.view_helper.render(this.renderer) // updates current viewport
-    if (this.view_helper.animating) {
-      this.view_helper.update(delta_time) // updates animation when clicking on axis
-    }
-  }
-
   public changed_model_preview_display (mesh_textured_display_type: ModelPreviewDisplay): void {
     this.mesh_preview_display_type = mesh_textured_display_type
 
@@ -1049,7 +680,7 @@ export class Mesh2MotionEngine {
     this.load_model_step.model_meshes().visible = this.mesh_preview_display_type === ModelPreviewDisplay.Textured
 
     if (this.mesh_preview_display_type === ModelPreviewDisplay.WeightPainted) {
-      this.regenerate_weight_painted_preview_mesh()
+      void this.regenerate_weight_painted_preview_mesh()
     }
 
     // show/hide weight painted mesh depending on view
@@ -1111,7 +742,7 @@ export class Mesh2MotionEngine {
 
     // this returns 3 values, so we can destructure them. do not remove any of these
     // even if one of them is not used, otherwise there will be weird issues
-    const [closest_bone, closest_bone_index, closest_distance] = Utility.raycast_closest_bone_test(this.camera, mouse_event, skeleton_to_test)
+    const [closest_bone, _closest_bone_index, closest_distance] = Utility.raycast_closest_bone_test(this.camera, mouse_event, skeleton_to_test)
 
     // don't allow to select root bone for now
     if (closest_bone?.name === 'root') {
@@ -1155,31 +786,10 @@ export class Mesh2MotionEngine {
   public remove_weight_painted_mesh_preview (): void {
     if (this.load_model_step.model_meshes() !== undefined) {
       const weight_painted_mesh = this.scene.getObjectByName('Weight Painted Mesh Preview')
-      if (weight_painted_mesh !== null) {
+      if (weight_painted_mesh !== undefined) {
         this.scene.remove(weight_painted_mesh)
       }
     }
-  }
-
-  public regenerate_weight_painted_preview_mesh (): void {
-    // needed for skinning process
-    this.calculate_skin_weighting_for_models()
-
-    // if the weight painted mesh is not in scene, add it
-    if (this.scene.getObjectByName('Weight Painted Mesh') === undefined) {
-      this.scene.add(this.weight_skin_step.weight_painted_mesh_group())
-    }
-  }
-
-  /** Rebind the model and add the final skinned meshes for a posed preview step. */
-  private prepare_skinned_meshes_for_preview (): void {
-    this.transform_controls.enabled = false // shouldn't be editing bones
-    this.calculate_skin_weighting_for_models()
-
-    this.remove_skinned_meshes_from_scene() // clean up in case we had skinned meshes in scene previously
-    this.scene.add(...this.weight_skin_step.final_skinned_meshes()) // add final skinned mesh to scene
-
-    this.weight_skin_step.weight_painted_mesh_group().visible = false // hide weight painted mesh
   }
 
   /**
@@ -1195,66 +805,13 @@ export class Mesh2MotionEngine {
   public back_to_edit_skeleton (): void {
     this.remove_skinned_meshes_from_scene() // clear any existing skinned meshes
     this.debugging_visual_object = Utility.regenerate_debugging_scene(this.scene)
-    this.process_step = this.process_step_changed(ProcessStep.EditSkeleton)
+    this.process_step_changed(ProcessStep.EditSkeleton)
 
     // reset current bone selection for edit skeleton step
     this.edit_skeleton_step.set_currently_selected_bone(null)
 
     // reset the undo/redo system
     this.edit_skeleton_step.clear_undo_history()
-  }
-
-  private calculate_skin_weighting_for_models (): void {
-    // we only need one binding skeleton. All skinned meshes will use this.
-    this.weight_skin_step.reset_all_skin_process_data() // clear out any existing skinned meshes in storage
-
-    // needed for skinning process if we change modes
-    this.weight_skin_step.create_bone_formula_object(this.edit_skeleton_step.armature(), this.load_skeleton_step.skeleton_type())
-    this.weight_skin_step.set_manual_weight_overrides(this.edit_skeleton_step.manual_weight_overrides())
-
-    // Pass head weight correction settings to the weight skin step
-    this.weight_skin_step.set_head_weight_correction_settings(
-      this.edit_skeleton_step.use_head_weight_correction(),
-      this.edit_skeleton_step.get_preview_plane_height()
-    )
-
-    this.weight_skin_step.create_binding_skeleton()
-
-    // add geometry data needed for skinning
-    this.load_model_step.models_geometry_list().forEach((mesh_geometry) => {
-      this.weight_skin_step.add_to_geometry_data_to_skin(mesh_geometry)
-    })
-
-    // all mesh material data associated with the geometry data
-    this.load_model_step.models_material_list().forEach((mesh_material) => {
-      this.weight_skin_step.add_mesh_material(mesh_material)
-    })
-
-    // perform skinning operation
-    // this will take all the mesh geometry data we added above and create skinned meshes
-    // TODO: Always regenerate the weight painted mesh preview for now. This will change later
-    // when we have are in the "Weight Painted" display mode
-    this.weight_skin_step.calculate_weights_for_all_mesh_data(true)
-
-    // remember our skeleton position before we do the skinning process
-    // that way if we revert to try again...we will have the original positions/rotations
-    this.load_model_step.model_meshes().visible = false // hide our unskinned mesh after we have done the skinning process
-
-    // re-define skeleton helper to use the skinned mesh)
-    if (this.weight_skin_step.skeleton() === undefined) {
-      console.warn('Tried to regenerate skeleton helper, but skeleton is undefined!')
-    }
-  }
-
-  public setup_weight_skinning_config (): void {
-    this.weight_skin_step.create_bone_formula_object(this.edit_skeleton_step.armature(), this.load_skeleton_step.skeleton_type())
-    this.weight_skin_step.set_manual_weight_overrides(this.edit_skeleton_step.manual_weight_overrides())
-
-    // Pass head weight correction settings to the weight skin step
-    this.weight_skin_step.set_head_weight_correction_settings(
-      this.edit_skeleton_step.use_head_weight_correction(),
-      this.edit_skeleton_step.get_preview_plane_height()
-    )
   }
 
   public show_contributors_dialog (): void {

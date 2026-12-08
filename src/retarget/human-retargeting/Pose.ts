@@ -73,7 +73,7 @@ export class Pose {
       this.joints[i] = j
 
       // Link up parent-child relationshop
-      if ((b.parent?.isBone)) {
+      if (b.parent !== null && (b.parent as THREE.Bone).isBone === true) {
         const name_index: number | undefined = this.nameIdx.get(b.parent.name)
 
         if (name_index !== undefined) {

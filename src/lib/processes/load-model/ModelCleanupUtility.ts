@@ -1,5 +1,4 @@
-import { Box3, type BufferGeometry, Group, Matrix4, MathUtils, type Object3DEventMap, type Object3D, Scene, Mesh, MeshPhongMaterial, type Material, type SkinnedMesh } from 'three'
-import { FrontSide } from 'three/src/constants.js'
+import { Box3, type BufferGeometry, type InterleavedBufferAttribute, Group, Matrix4, MathUtils, type Object3DEventMap, type Object3D, Scene, Mesh, MeshPhongMaterial, type Material, type SkinnedMesh, FrontSide } from 'three'
 
 /**
  * Maximum imported model height in scene units. Tune this against the built-in
@@ -31,7 +30,7 @@ export class ModelCleanupUtility {
    * Used for skinned meshes, which keep their original mesh objects instead of
    * being rebuilt from the geometry/material lists.
    */
-  public static replace_materials_with_fallback (scene_to_fix: Scene): void {
+  public static replace_materials_with_fallback (scene_to_fix: Object3D): void {
     scene_to_fix.traverse((child: Object3D) => {
       if (child.type !== 'Mesh' && child.type !== 'SkinnedMesh') {
         return
@@ -67,7 +66,7 @@ export class ModelCleanupUtility {
     // the geometry data might be stored as Interleaved buffer,  if it is
     // we need to convert the data to a reular BufferGeometry for processing later
     // this way we can normalize processing later
-    if (child.geometry.attributes.position.isInterleavedBufferAttribute) {
+    if ((child.geometry.attributes.position as Partial<InterleavedBufferAttribute>).isInterleavedBufferAttribute === true) {
       geometry_to_add.setAttribute('position', child.geometry.attributes.position.clone())
       geometry_to_add.setAttribute('normal', child.geometry.attributes.normal.clone())
       geometry_to_add.setAttribute('uv', child.geometry.attributes.uv.clone())
@@ -286,12 +285,12 @@ export class ModelCleanupUtility {
     })
   }
 
-  public static strip_out_all_unecessary_model_data (model_data: Scene, model_display_name: string, debug_model_loading: boolean): Scene {
+  public static strip_out_all_unecessary_model_data (model_data: Object3D, model_display_name: string, debug_model_loading: boolean): Scene {
     const new_scene = new Scene()
     new_scene.name = model_display_name
 
     model_data.traverse((child) => {
-      let new_mesh: Mesh
+      let new_mesh: Mesh | undefined
 
       if (child.type === 'SkinnedMesh') {
         new_mesh = new Mesh((child as SkinnedMesh).geometry, (child as SkinnedMesh).material)

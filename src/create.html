@@ -271,7 +271,11 @@
               </select>
             </div>
 
-            <button type="button" id="mx-marker-reset" class="secondary-button">Reset Markers</button>
+            <div class="mx-marker-history">
+              <button type="button" id="mx-marker-undo" class="secondary-button" title="Undo marker move (Ctrl+Z)" disabled>Undo</button>
+              <button type="button" id="mx-marker-redo" class="secondary-button" title="Redo marker move (Ctrl+Shift+Z)" disabled>Redo</button>
+              <button type="button" id="mx-marker-reset" class="secondary-button">Reset Markers</button>
+            </div>
 
             <div class="mx-step-pro-bar">
               <label class="mx-step-pro-switch" title="Switch to full 3D bone gizmo, mesh-volume drag, weight preview, and head weight correction">

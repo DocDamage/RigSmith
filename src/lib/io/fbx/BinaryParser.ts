@@ -82,7 +82,8 @@ class BinaryParser {
         const endOffset = (version >= 7500) ? reader.getUint64() : reader.getUint32();
         const numProperties = (version >= 7500) ? reader.getUint64() : reader.getUint32();
 
-        (version >= 7500) ? reader.getUint64() : reader.getUint32(); // the returned propertyListLen is not used
+        // the returned propertyListLen is not used; read it only to advance the cursor
+        if (version >= 7500) reader.getUint64(); else reader.getUint32();
 
         const nameLen = reader.getUint8();
         const name = reader.getString(nameLen);

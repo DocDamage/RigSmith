@@ -11,6 +11,7 @@ import { ExportAutomationWorkspace } from './workspaces/ExportAutomationWorkspac
 import { LocomotionWorkspace } from './workspaces/LocomotionWorkspace.ts'
 import { RigWorkspace } from './workspaces/RigWorkspace.ts'
 import { StudioTestWorkspace } from './workspaces/StudioTestWorkspace.ts'
+import { type UndoTarget } from '../history/CommandHistory.ts'
 import { type WorkspaceController } from './workspaces/WorkspaceController.ts'
 
 export type { AttachedPropEntry, WorkbenchHostAdapter } from './WorkbenchSession.ts'
@@ -136,6 +137,16 @@ export class MotionCombatWorkbench {
         this.render()
       })
     })
+  }
+
+  public is_open (): boolean {
+    return this.panelEl !== null && !this.panelEl.hidden
+  }
+
+  /** Undo stack of the tab on screen; null while the panel is closed or the tab has none. */
+  public get_active_history (): UndoTarget | null {
+    if (!this.is_open()) return null
+    return this.workspaces[this.activeTab].history?.() ?? null
   }
 
   public frame_change (deltaSeconds: number): void {

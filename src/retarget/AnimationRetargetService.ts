@@ -1,6 +1,6 @@
 import {
   AnimationClip, QuaternionKeyframeTrack,
-  VectorKeyframeTrack, Scene, Group, type SkinnedMesh,
+  VectorKeyframeTrack, Scene, Group, type SkinnedMesh, type Object3D,
   type Skeleton
 } from 'three'
 import { RetargetUtils } from './RetargetUtils.ts'
@@ -27,7 +27,7 @@ export class AnimationRetargetService {
    */
   private source_armature: Group = new Group()
   private skeleton_type: SkeletonType = SkeletonType.None
-  private target_armature: Scene = new Scene()
+  private target_armature: Object3D = new Scene()
 
   private target_skinned_meshes: SkinnedMesh[] = []
 
@@ -75,7 +75,7 @@ export class AnimationRetargetService {
     return this.source_armature
   }
 
-  public set_target_armature (new_armature: Scene): void {
+  public set_target_armature (new_armature: Object3D): void {
     this.target_armature = new_armature
 
     // re-calculate skinned meshes from target armature scene
@@ -123,7 +123,7 @@ export class AnimationRetargetService {
     return this.target_skinned_meshes
   }
 
-  public get_target_armature (): Scene {
+  public get_target_armature (): Object3D {
     return this.target_armature
   }
 

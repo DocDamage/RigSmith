@@ -4,6 +4,7 @@ import { ColliderFitter, type WeaponPreparationProposal } from '../../asset-anal
 import { AutomationWorkerClient, WorkerExecutionError } from '../../automation/AutomationWorkerClient.ts'
 import { CombatAuthoringGraph } from '../../combat/CombatAuthoringGraph.ts'
 import { EquipmentManager } from '../../combat/EquipmentManager.ts'
+import { type UndoTarget } from '../../history/CommandHistory.ts'
 import { PoseAdapter } from '../../motion-runtime/PoseBuffer.ts'
 import { type WorkbenchSession } from '../WorkbenchSession.ts'
 import { escape_html, render_shared_timeline, type WorkspaceController } from './WorkspaceController.ts'
@@ -15,6 +16,32 @@ export class CombatWorkspace implements WorkspaceController {
 
   constructor (session: WorkbenchSession) {
     this.session = session
+  }
+
+  public history (): UndoTarget {
+    const graph = this.session.editor.combatGraph
+    const change = (action: 'undo' | 'redo', message: string): boolean => {
+      if (!graph[action]()) return false
+      this.sync_graph_to_project()
+      this.session.log(message)
+      return true
+    }
+    return {
+      can_undo: () => graph.can_undo(),
+      can_redo: () => graph.can_redo(),
+      undo: () => change('undo', 'Undid combat graph edit.'),
+      redo: () => change('redo', 'Redid combat graph edit.')
+    }
+  }
+
+  private sync_graph_to_project (): void {
+    const profile = this.session.project.combatProfiles[0]
+    const graph = this.session.editor.combatGraph
+    if (profile !== undefined) {
+      this.session.project.combatProfiles[0] = graph.compile_to_combat_profile(profile)
+    }
+    this.session.project.combatGraphs = [graph.get_document()]
+    this.session.editor.lastCombatAnalysis = null
   }
 
   public render (body: HTMLElement): void {
@@ -110,21 +137,14 @@ export class CombatWorkspace implements WorkspaceController {
         kind: nodes.length >= 3 ? 'finisher' : 'combo',
         clipId,
         damage: 25 + nodes.length * 8
-      })
-      if (prevNode !== undefined) {
-        this.session.editor.combatGraph.connect_nodes(prevNode.nodeId, added.nodeId)
-      }
-      if (this.session.project.combatProfiles[0] !== undefined) {
-        this.session.project.combatProfiles[0] = this.session.editor.combatGraph.compile_to_combat_profile(this.session.project.combatProfiles[0])
-        this.session.project.combatGraphs = [this.session.editor.combatGraph.get_document()]
-      }
+      }, prevNode?.nodeId)
+      this.sync_graph_to_project()
       this.session.log(`Added combat node "${added.label}" and compiled combo transitions.`)
     })
 
     this.body?.querySelector('#wb-cg-compile')?.addEventListener('click', () => {
       if (this.session.project.combatProfiles[0] === undefined) return
-      this.session.project.combatProfiles[0] = this.session.editor.combatGraph.compile_to_combat_profile(this.session.project.combatProfiles[0])
-      this.session.project.combatGraphs = [this.session.editor.combatGraph.get_document()]
+      this.sync_graph_to_project()
       this.session.log(`Compiled ${this.session.project.combatProfiles[0].actions.length} action(s) from visual combat graph.`)
     })
 

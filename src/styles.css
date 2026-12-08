@@ -1288,3 +1288,78 @@ div.modal-dialog-body p.survey-thank-you {
     display: none;
 }
 
+
+/* background-job status pill over the viewport (see BusyIndicator.ts) */
+.m2m-busy-indicator {
+  position: absolute;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.9rem;
+  border-radius: 999px;
+  background: rgba(20, 20, 24, 0.85);
+  color: #fff;
+  font-size: 0.85rem;
+  pointer-events: none;
+}
+.m2m-busy-indicator[hidden] { display: none; }
+.m2m-busy-spinner {
+  width: 0.9rem;
+  height: 0.9rem;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: m2m-busy-spin 0.8s linear infinite;
+}
+@keyframes m2m-busy-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .m2m-busy-spinner { animation: none; }
+}
+
+/* Auto-Rigger: offer to restore an autosaved rig session (RestoreSessionBanner.ts) */
+.m2m-restore-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-bottom: 0.9rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--mx-border-subtle, #3b3d44);
+  border-left: 3px solid var(--mx-orange, #e85a34);
+  border-radius: 6px;
+  background: var(--mx-bg-card, #33353b);
+  color: var(--mx-text, #f1f3f5);
+}
+.m2m-restore-banner-title { font-size: 0.9rem; }
+.m2m-restore-banner-message {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--mx-text-muted, #a4a8b0);
+  overflow-wrap: anywhere;
+}
+.m2m-restore-banner-actions { display: flex; gap: 0.5rem; }
+.m2m-restore-banner-actions button {
+  padding: 0.35rem 0.9rem;
+  border-radius: 4px;
+  border: 1px solid var(--mx-border-subtle, #3b3d44);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.m2m-restore-banner-actions .m2m-restore-banner-resume {
+  border-color: var(--mx-orange, #e85a34);
+  background: var(--mx-orange, #e85a34);
+  color: #fff;
+}
+.m2m-restore-banner-actions button:disabled { opacity: 0.6; cursor: default; }
+
+/* Auto-Rigger marker step: Undo / Redo / Reset Markers on one row */
+.mx-marker-history { display: flex; gap: 0.4rem; }
+.mx-marker-history button { flex: 1 1 auto; margin: 0; padding: 0.5em 0.8em; }
+.mx-marker-history #mx-marker-reset { flex-grow: 2; }
+.mx-marker-history button:disabled { opacity: 0.5; cursor: default; }

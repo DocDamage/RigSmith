@@ -21,7 +21,6 @@ import {
     PerspectiveCamera,
     PointLight,
     PropertyBinding,
-    Quaternion,
     RepeatWrapping,
     Skeleton,
     SkinnedMesh,
@@ -1221,7 +1220,7 @@ class FBXTreeParser {
 
         let model: any;
         let geometry: any = null;
-        let material: any = null;
+        let material: any;
         const materials: any[] = [];
 
         // get geometry and materials(s) from connections

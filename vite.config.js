@@ -37,19 +37,25 @@ export default defineConfig({
           composer: resolve(__dirname, 'src/composer/index.html')
         },
         output: {
-          manualChunks (id) {
-            if (id.includes('node_modules/three/examples')) {
-              return 'three-extras'
+          // The chunk shared by index.html and create.html otherwise takes the name of whichever
+          // module comes first in it (it used to ship as "mixamo-theme-*.js", a CSS file's name).
+          chunkFileNames (chunk) {
+            if (chunk.moduleIds.some((id) => /[\\/]src[\\/]Mesh2MotionEngine\.ts$/.test(id))) {
+              return 'bundle/engine-[hash].js'
             }
-            if (id.includes('node_modules/three')) {
-              return 'three-core'
-            }
-            if (id.includes('node_modules/@comfyorg/fbx-exporter-three')) {
-              return 'fbx-exporter'
-            }
-            if (id.includes('node_modules/jszip')) {
-              return 'jszip'
-            }
+            return 'bundle/[name]-[hash].js'
+          },
+          // Vendor chunks. Higher priority captures first, so three.js always lands in its own
+          // chunk instead of being pulled into whichever group depends on it. Import three.js only
+          // as 'three' (never 'three/src/...'): deep imports bundle a second copy of its classes.
+          codeSplitting: {
+            groups: [
+              // module ids are normalized to forward slashes, including on Windows
+              { name: 'three-core', test: /node_modules\/three\/(build|src)\//, priority: 40 },
+              { name: 'three-extras', test: /node_modules\/three\/examples\//, priority: 30 },
+              { name: 'fbx-exporter', test: /node_modules\/(@comfyorg\/fbx-exporter-three|fflate)\//, priority: 20 },
+              { name: 'jszip', test: /node_modules\/jszip\//, priority: 20 }
+            ]
           }
         }
       }

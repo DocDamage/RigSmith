@@ -1,4 +1,4 @@
-import { type Scene, type SkinnedMesh } from 'three'
+import { type Object3D, type SkinnedMesh } from 'three'
 import { BoneAutoMapper } from '../bone-automap/BoneAutoMapper.ts'
 import { AnimationRetargetService } from '../AnimationRetargetService.ts'
 import { TargetBoneMappingType } from '../bone-automap/TargetBoneMappingType.ts'
@@ -114,7 +114,7 @@ export class StepBoneMapping extends EventTarget {
   }
 
   // Getters
-  public get_target_skeleton_data (): Scene | null {
+  public get_target_skeleton_data (): Object3D | null {
     return AnimationRetargetService.getInstance().get_target_armature()
   }
 

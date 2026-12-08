@@ -51,6 +51,7 @@ export class WeightPaintManager {
   private undo_stack: UndoRecord[] = []
   private redo_stack: UndoRecord[] = []
   private stroke_counter = 0
+  private overrides_revision = 0
   private current_stroke: UndoRecord | null = null
   private current_stroke_backups: Map<Mesh, Map<number, SkinBackup>> | null = null
   private readonly bone_colors = Generators.generate_deterministic_bone_colors(120)
@@ -83,6 +84,15 @@ export class WeightPaintManager {
   /** Read-only view used by the skinning step when building the final meshes. */
   public overrides_for_skin (): ManualWeightOverrides {
     return this.overrides
+  }
+
+  public get_overrides_revision (): number {
+    return this.overrides_revision
+  }
+
+  public restore_overrides (overrides: ManualWeightOverrides): void {
+    this.clear()
+    this.overrides = this.clone_overrides(overrides)
   }
 
   public has_overrides (): boolean {
@@ -143,13 +153,6 @@ export class WeightPaintManager {
     this.current_stroke = record
     this.current_stroke_backups = backups
     this.undo_stack.push(record)
-
-    if (this.undo_stack.length > 20) {
-      this.undo_stack.shift()
-    }
-
-    // a new stroke invalidates any redo history
-    this.redo_stack = []
   }
 
   /** Capture the post-stroke skin state so redo can replay the whole stroke. */
@@ -169,6 +172,9 @@ export class WeightPaintManager {
 
     record.after_overrides = this.clone_overrides(this.overrides)
     record.after_backups = this.capture_skin_backups(record.before_backups)
+    if (this.undo_stack.length > 20) this.undo_stack.shift()
+    this.redo_stack = []
+    this.overrides_revision++
   }
 
   public undo (): boolean {
@@ -178,6 +184,7 @@ export class WeightPaintManager {
     this.overrides = this.clone_overrides(previous.before_overrides)
     this.restore_skin_backups(previous.before_backups)
     this.redo_stack.push(previous)
+    this.overrides_revision++
     return true
   }
 
@@ -188,6 +195,7 @@ export class WeightPaintManager {
     this.overrides = this.clone_overrides(next.after_overrides)
     this.restore_skin_backups(next.after_backups)
     this.undo_stack.push(next)
+    this.overrides_revision++
     return true
   }
 
@@ -209,6 +217,7 @@ export class WeightPaintManager {
 
   public clear (): void {
     this.overrides.clear()
+    this.overrides_revision++
     this.undo_stack = []
     this.redo_stack = []
     this.current_stroke = null

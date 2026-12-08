@@ -1,4 +1,4 @@
-import { type Bone, Box3, type Scene, type SkinnedMesh, Vector3 } from 'three'
+import { type Bone, Box3, type Object3D, type SkinnedMesh, Vector3 } from 'three'
 import { type Mesh2MotionEngine } from '../../Mesh2MotionEngine.ts'
 import { ModalDialog } from '../../lib/ModalDialog.ts'
 import { MultiRootSkeletonResolver } from '../MultiRootSkeletonResolver.ts'
@@ -17,7 +17,7 @@ export class StepLoadTargetModel extends EventTarget {
   private file_input: HTMLInputElement | null = null
   private load_model_button: HTMLLabelElement | null = null
 
-  private retargetable_meshes: Scene | null = null
+  private retargetable_meshes: Object3D | null = null
 
   constructor (mesh2motion_engine: Mesh2MotionEngine) {
     super()
@@ -30,7 +30,7 @@ export class StepLoadTargetModel extends EventTarget {
     this.target_bone_tree_dialog.begin()
   }
 
-  public get_retargetable_meshes (): Scene | null {
+  public get_retargetable_meshes (): Object3D | null {
     return this.retargetable_meshes
   }
 
@@ -41,14 +41,15 @@ export class StepLoadTargetModel extends EventTarget {
       return bones
     }
 
-    let first_skinned_mesh: SkinnedMesh | null = null
+    const skinned_meshes: SkinnedMesh[] = []
     this.retargetable_meshes.traverse((child) => {
-      if (first_skinned_mesh === null && child.type === 'SkinnedMesh') {
-        first_skinned_mesh = child as SkinnedMesh
+      if (child.type === 'SkinnedMesh') {
+        skinned_meshes.push(child as SkinnedMesh)
       }
     })
 
-    if (first_skinned_mesh === null) {
+    const first_skinned_mesh: SkinnedMesh | undefined = skinned_meshes[0]
+    if (first_skinned_mesh === undefined) {
       return bones
     }
 
@@ -112,7 +113,7 @@ export class StepLoadTargetModel extends EventTarget {
           URL.revokeObjectURL(file_url) // Revoke the object URL after loading is complete
 
           // read in mesh2motion engine's retargetable model data (this is the target)
-          const retargetable_meshes: Scene = this.mesh2motion_engine.load_model_step.get_final_retargetable_model_data()
+          const retargetable_meshes: Object3D = this.mesh2motion_engine.load_model_step.get_final_retargetable_model_data()
           const is_valid_skinned_mesh = RetargetUtils.validate_skinned_mesh_has_bones(retargetable_meshes)
 
           if (is_valid_skinned_mesh) {
@@ -135,7 +136,7 @@ export class StepLoadTargetModel extends EventTarget {
    * asked which root bone is the main skeleton and everything else is removed.
    * Once the model has a single hierarchy, the regular retarget setup runs.
    */
-  private async resolve_model_root_bones (retargetable_meshes: Scene): Promise<void> {
+  private async resolve_model_root_bones (retargetable_meshes: Object3D): Promise<void> {
     if (MultiRootSkeletonResolver.has_multiple_root_bones(retargetable_meshes)) {
       const root_chains: RootBoneChain[] = MultiRootSkeletonResolver.find_root_bone_chains(retargetable_meshes)
       const chosen_root_uuid: string | null = await this.root_bone_selection_dialog.show(root_chains)
@@ -157,7 +158,7 @@ export class StepLoadTargetModel extends EventTarget {
     this.process_retargetable_model(retargetable_meshes)
   }
 
-  private process_retargetable_model (retargetable_meshes: Scene): void {
+  private process_retargetable_model (retargetable_meshes: Object3D): void {
     // we have valid skinned mesh(s). The could be very large though,
     // we let's check to see how large everything is
     const bounding_box = new Box3().setFromObject(retargetable_meshes)
@@ -195,7 +196,7 @@ export class StepLoadTargetModel extends EventTarget {
     this.dispatchEvent(new CustomEvent('target-model-loaded'))
   }
 
-  private add_skeleton_helper (retargetable_meshes: Scene): void {
+  private add_skeleton_helper (retargetable_meshes: Object3D): void {
     retargetable_meshes.traverse((child) => {
       if (child.type === 'SkinnedMesh') {
         const skinned_mesh = child as SkinnedMesh
@@ -222,7 +223,7 @@ export class StepLoadTargetModel extends EventTarget {
 
   // gets max dimension of the model for scaling
   // returns a unitless number representing the largest dimension
-  private calculate_max_mesh_dimension (retargetable_meshes: Scene): number {
+  private calculate_max_mesh_dimension (retargetable_meshes: Object3D): number {
     const bounding_box = new Box3().setFromObject(retargetable_meshes)
     const size = new Vector3()
     bounding_box.getSize(size)
