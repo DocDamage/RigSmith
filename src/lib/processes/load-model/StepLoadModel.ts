@@ -115,7 +115,7 @@ export class StepLoadModel extends EventTarget {
 
   public begin (): void {
     if (this.ui.dom_current_step_element !== null) {
-      this.ui.dom_current_step_element.innerHTML = 'Load Model'
+      this.ui.dom_current_step_element.textContent = 'Open a character model'
     }
 
     if (this.ui.dom_load_model_tools !== null) {
@@ -137,6 +137,11 @@ export class StepLoadModel extends EventTarget {
     }
 
     if (this.ui.dom_upload_model_button !== null) {
+      document.querySelector<HTMLElement>('label#model-drop-zone[tabindex]')?.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        this.ui.dom_upload_model_button?.click()
+      })
       // handle file upload
       this.ui.dom_upload_model_button.addEventListener('change', (event: Event) => {
         const file = (event.target as HTMLInputElement | null)?.files?.[0]
@@ -224,13 +229,19 @@ export class StepLoadModel extends EventTarget {
   public load_uploaded_file (file: File): void {
     const file_extension: string = Utility.get_file_extension(file.name).toLowerCase()
     if (!['glb', 'fbx', 'zip'].includes(file_extension)) {
-      new ModalDialog('Unsupported file type', 'Please use a GLB, FBX, or ZIP (GLTF+BIN) file.').show()
+      new ModalDialog('Unsupported file type', 'Choose a GLB, FBX, or a ZIP containing an OBJ, FBX, glTF, or Collada model.').show()
       return
     }
 
     this.source_file_name = file.name
     this.model_source = { kind: 'file', file }
 
+    if (file_extension === 'zip') {
+      void file.arrayBuffer().then((buffer) => {
+        if (this.model_source?.kind === 'file' && this.model_source.file === file) this.load_model_file(buffer, 'zip')
+      }).catch((error: unknown) => this.show_import_error('Could not read the ZIP', error))
+      return
+    }
     const reader = new FileReader()
     reader.readAsDataURL(file)
     reader.onload = () => {
@@ -294,16 +305,13 @@ export class StepLoadModel extends EventTarget {
     } else if (file_extension === 'glb') {
       this.gltf_loader.load(model_file_path as string, (gltf) => {
         const loaded_scene: Group = gltf.scene
-        void this.process_loaded_scene(loaded_scene).catch((err: unknown) => {
-          console.error('Model import preparation failed:', err)
-          new ModalDialog('Could not prepare imported model', err instanceof Error ? err.message : String(err)).show()
-        })
+        this.process_loaded_scene(loaded_scene)
+          .catch((error: unknown) => this.show_import_error('Could not prepare the imported model', error))
       })
     } else if (file_extension === 'zip') {
-      console.log('ZIP file can contain GLTF+BIN model data')
-      this.handle_zip_file(model_file_path)
+      void this.handle_zip_file(model_file_path)
     } else {
-      console.error('Unsupported file format to load. Only acccepts FBX, (ZIP)GLTF+BIN, GLB:', model_file_path)
+      console.error('Unsupported file format to load:', file_extension)
     }
   }
 
@@ -323,51 +331,32 @@ export class StepLoadModel extends EventTarget {
       loaded_scene.add(results.fbx_scene)
 
       return this.process_loaded_scene(loaded_scene)
-    }).catch((error) => {
-      console.warn('some type of error', error)
-    })
+    }).catch((error: unknown) => this.show_import_error('Could not load the FBX model', error))
   }
 
-  /**
-   * Handles loading a model from a ZIP file with GLTF data
-   * supporting both data URLs and ArrayBuffer input.
-   */
-  private handle_zip_file (model_file_path: string | ArrayBuffer | null): void {
-    const zip_loader = new ModelZipLoader()
-
-    // internal async function that loads the ZIP from an ArrayBuffer
-    const handle_zip = async (buffer: ArrayBuffer): Promise<void> => {
-      try {
-        const scene = await zip_loader.loadModelFromZip(buffer)
-        console.log('Model loaded from ZIP:', scene)
-        await this.process_loaded_scene(scene)
-      } catch (err) {
-        // if no GLTF file found, or other error, show dialog
-        console.error('Failed to load model from ZIP:', err)
-        new ModalDialog('Failed to load model from ZIP: ', err instanceof Error ? err.message : String(err)).show()
+  private async handle_zip_file (input: string | ArrayBuffer | null): Promise<void> {
+    try {
+      if (input === null) throw new Error('No ZIP data was provided.')
+      let bytes: ArrayBuffer
+      if (typeof input === 'string') {
+        const response = await fetch(input)
+        if (!response.ok) throw new Error('The ZIP could not be read.')
+        bytes = await response.arrayBuffer()
+      } else {
+        bytes = input
       }
+      await this.process_loaded_scene(await new ModelZipLoader().loadModelFromZip(bytes))
+    } catch (error) {
+      this.show_import_error('Could not load the model from ZIP', error)
     }
+  }
 
-    // load in the zip and send the array buffer data to the loader
-    if (typeof model_file_path === 'string' && model_file_path.startsWith('data:')) {
-      fetch(model_file_path)
-        .then(async res => await res.arrayBuffer()) // convert to ArrayBuffer for processing
-        .then(buffer => handle_zip(buffer).catch((err) => {
-          const msg = (err && typeof err === 'object' && 'message' in err) ? err.message : String(err)
-          console.error('Failed to load model from ZIP:', err)
-          new ModalDialog('Failed to load model from ZIP: ', msg).show()
-        }))
-        .catch((err) => {
-          const msg = (err && typeof err === 'object' && 'message' in err) ? err.message : String(err)
-          console.error('Failed to fetch ZIP data:', err)
-          new ModalDialog('Failed to fetch ZIP data: ', msg).show()
-        })
-    } else {
-      // ZIP file is corrupted??
-      const msg = 'ZIP file data is not in a supported format'
-      console.error(msg)
-      new ModalDialog('ZIP file error decompressing: ', msg).show()
-    }
+  private show_import_error (title: string, error: unknown): void {
+    console.error(title, error)
+    const dialog = new ModalDialog(title, '')
+    dialog.show()
+    const body = dialog.get_body_element()
+    if (body !== null) body.textContent = error instanceof Error ? error.message : String(error)
   }
 
   private async process_loaded_scene (loaded_scene: Scene | Group): Promise<void> {

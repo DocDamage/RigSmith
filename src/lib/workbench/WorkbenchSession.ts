@@ -1,6 +1,5 @@
-import { type AnimationClip, type Bone, type Object3D, type Scene, Skeleton, type SkinnedMesh } from 'three'
+import { AnimationMixer, BufferAttribute, type AnimationClip, type Bone, type Object3D, type Scene, Skeleton, type SkinnedMesh } from 'three'
 import { NonDestructiveAnimationStack } from '../animation-editor/NonDestructiveAnimationStack.ts'
-import { type AnimationQualityReport } from '../asset-analysis/AnimationRepairAssistant.ts'
 import { type WeaponPreparationProposal } from '../asset-analysis/ColliderFitter.ts'
 import {
   UniversalExportCenter,
@@ -38,6 +37,9 @@ import { type TailBehaviorPreset, type WingFlightMode } from '../secondary-motio
 import { has_rig_project_data, merge_rig_project, split_rig_project } from './WorkbenchRigProject.ts'
 import { ClipOwnershipRegistry, type OwnershipRig, type UnassignedClip } from './ClipOwnership.ts'
 import { WorldCollisionBackend } from '../world/WorldCollisionBackend.ts'
+import { NotificationCenter, type WorkbenchStatusType } from './ActionStatus.ts'
+import { type HistoryManager } from '../history/HistoryManager.ts'
+import { type WorkbenchViewport } from './WorkbenchViewport.ts'
 
 export interface AttachedPropEntry {
   object: Object3D
@@ -50,10 +52,14 @@ export interface WorkbenchHostAdapter {
   get_active_skinned_meshes: () => SkinnedMesh[]
   get_active_clips: () => Map<string, AnimationClip>
   get_current_clip_id: () => string | null
+  play_clip?: (clipId: string) => void
+  pause_clip?: () => void
+  history?: HistoryManager
+  viewport?: WorkbenchViewport
   get_skeleton_type: () => string
   get_attached_props?: () => AttachedPropEntry[]
   export_baked_clip?: (clip: AnimationClip, format: 'glb' | 'fbx', fileName: string, meshes?: SkinnedMesh[]) => Promise<void>
-  build_character_glb_bytes?: (clips: AnimationClip[], meshes: SkinnedMesh[]) => Promise<Uint8Array | null>
+  build_character_glb_bytes?: (clips: AnimationClip[], meshes: SkinnedMesh[], preserveKeys?: boolean) => Promise<Uint8Array | null>
 }
 
 export interface ArchivedCharacter {
@@ -78,10 +84,11 @@ export function create_rig_editor (registry = new RigIdentityRegistry()) {
     activeRecipe: create_default_automation_recipe(),
     lastProposal: null as AutomationProposal | null,
     lastBakedClip: null as AnimationClip | null,
+    generatedClips: new Map<string, AnimationClip>(),
+    selectedClipId: null as string | null,
     lastAnatomyReport: null as AnatomyAnalysisReport | null,
     selectedEditBoneName: '',
     animationStacks: new Map<string, NonDestructiveAnimationStack>(),
-    lastQualityReport: null as AnimationQualityReport | null,
     lastCalibration: null as MovementCalibrationResult | null,
     selectedGaitPreset: 'biped-walk' as QuadrupedGaitPreset,
     calibrationTargetSpeedMps: 1.6,
@@ -118,14 +125,32 @@ export function create_rig_editor (registry = new RigIdentityRegistry()) {
 
 export type RigEditorContext = ReturnType<typeof create_rig_editor>
 
+export interface WorkbenchRigDraft {
+  label: string
+  selectedClipId: string | null
+  bakedClipIds: string[]
+  tail: RigEditorContext['tailFormState']
+  weapon: RigEditorContext['weaponConfirmState']
+  recipe: RigEditorContext['activeRecipe']
+  selectedBone: string
+  wingMode: WingFlightMode
+  wingSpan?: number
+  wingFrequency?: number
+  wingRoots?: [string, string]
+  tailPreset: TailBehaviorPreset
+  gait: QuadrupedGaitPreset
+  targetSpeed: number
+  weaponObjectName?: string
+  weaponName?: string
+}
+
 /** What the session needs from the shell that displays it. */
 export interface WorkbenchView {
   /** Re-render the whole panel. */
   render: () => void
   /** Refresh the character picker after characters, the active one, or busy state change. */
   refresh_character_selector: () => void
-  /** Lock or unlock the panel while an export runs. */
-  set_busy: (busy: boolean) => void
+  update_status?: () => void
 }
 
 /**
@@ -152,11 +177,17 @@ export class WorkbenchSession {
   public readonly hitboxDebugger = new HitboxDebugRecorder()
   public lastExportInspection: UniversalExportInspectionReport | null = null
   public activeWorkerAbort: AbortController | null = null
+  public job: string | null = null
+  public projectLoading = false
   public selectedTrackId: string = 'base'
   public testModeActive: boolean = false
   public showDiagnostics3D: boolean = true
   public readonly overlayPool = new DiagnosticOverlayPool('M2M Workbench Diagnostics')
-  public lastLog: string = 'Ready. Load a rigged character to inspect or test.'
+  public readonly notifications = new NotificationCenter()
+  private readonly recoveryAssets = new Map<string, { fingerprint: string, bytes: Uint8Array, hash: string }>()
+  private previewMixer: AnimationMixer | null = null
+  private previewOnHost = false
+  private readonly hiddenHostMeshes = new Map<SkinnedMesh, boolean>()
   private readonly view: WorkbenchView
 
   constructor (host: WorkbenchHostAdapter, view: WorkbenchView) {
@@ -168,20 +199,63 @@ export class WorkbenchSession {
     this.view.render()
   }
 
-  public log (msg: string): void {
-    this.lastLog = msg
+  public log (message: string, type: WorkbenchStatusType = 'completed', action?: string): void {
+    const clipId = this.get_editor_clip_id()
+    this.notifications.add({
+      type, message, action, character: this.editor.label || undefined,
+      clip: clipId === null ? undefined : this.available_clips().get(clipId)?.name
+    })
     this.render()
   }
 
+  public begin_job (message: string): AbortController | null {
+    if (this.is_busy()) return null
+    this.host.viewport?.stop()
+    const controller = new AbortController()
+    this.activeWorkerAbort = controller
+    this.job = message
+    this.log(message, 'working')
+    return controller
+  }
+
+  public finish_job (controller: AbortController): boolean {
+    if (this.activeWorkerAbort !== controller) return false
+    this.activeWorkerAbort = null
+    this.job = null
+    return true
+  }
+
+  public set_job_progress (controller: AbortController, progress: string): void {
+    if (this.activeWorkerAbort !== controller) return
+    this.job = progress
+    this.view.update_status?.()
+  }
+
+  public cancel_job (): void {
+    const controller = this.activeWorkerAbort
+    if (controller === null) return
+    controller.abort()
+    this.finish_job(controller)
+    this.log('Analysis cancelled.', 'ready')
+  }
+
+  public is_busy (): boolean {
+    return this.job !== null || this.exportInProgress || this.projectLoading
+  }
+
   public dispose (): void {
+    this.host.viewport?.stop()
     this.activeWorkerAbort?.abort()
     for (const character of this.archivedCharacters) character.root.removeFromParent()
+    for (const [mesh, visible] of this.hiddenHostMeshes) mesh.visible = visible
+    this.stop_preview()
     this.overlayPool.dispose()
   }
 
   /** Advances live Test Mode by one host frame. */
   public advance (deltaSeconds: number): void {
     if (!this.testModeActive) {
+      this.previewMixer?.update(deltaSeconds)
       return
     }
     const summaries = this.playtest.advance_live(deltaSeconds)
@@ -200,8 +274,19 @@ export class WorkbenchSession {
   }
 
   public set_project (project: MotionProject, assets = new Map<string, Uint8Array>(), characters: ArchivedCharacter[] = []): void {
+    this.host.viewport?.stop()
     this.activeWorkerAbort?.abort()
     this.activeWorkerAbort = null
+    this.job = null
+    this.stop_preview()
+    for (const [mesh, visible] of this.hiddenHostMeshes) mesh.visible = visible
+    this.hiddenHostMeshes.clear()
+    if (characters.length > 0) {
+      for (const mesh of this.host.get_active_skinned_meshes()) {
+        this.hiddenHostMeshes.set(mesh, mesh.visible)
+        mesh.visible = false
+      }
+    }
     this.testModeActive = false
     this.runtime.clear_actors()
     for (const character of this.archivedCharacters) character.root.removeFromParent()
@@ -210,6 +295,7 @@ export class WorkbenchSession {
     for (const pair of this.studio.list_paired_interactions()) this.studio.remove_paired_interaction(pair.interactionId)
     for (const slot of this.studio.list_characters()) this.studio.remove_character(slot.actorId)
     this.editors.clear()
+    this.recoveryAssets.clear()
     this.editor = create_rig_editor()
     this.otherRigs = null
     this.archivedAssets = assets
@@ -224,10 +310,27 @@ export class WorkbenchSession {
    * before any host synchronization runs, preserving saved chains, stacks, graphs, and anchors.
    */
   public hydrate_from_project (project: MotionProject): void {
+    const id = this.editor.registry.get_rig_id()
+    const recipe = project.recipes.find((entry) => entry.selectedModelIds.includes(id))
+    if (recipe !== undefined) this.editor.activeRecipe = structuredClone(recipe)
     const savedChains = project.secondaryMotionProfiles[0]?.chains ?? []
     this.editor.tailBuilder.set_chains(savedChains)
 
     this.editor.equipment.set_anchors(project.attachments)
+    const grip = project.attachments.find((anchor) => anchor.anchorId === 'anc_main_grip')
+    const tip = project.attachments.find((anchor) => anchor.anchorId === 'anc_main_tip')
+    const trace = project.combatProfiles[0]?.traces.find((entry) => entry.startAnchorId === grip?.anchorId && entry.endAnchorId === tip?.anchorId)
+    if (grip !== undefined && tip !== undefined) {
+      this.editor.weaponConfirmState.grip = [...grip.localTransform.position]
+      this.editor.weaponConfirmState.tip = [...tip.localTransform.position]
+      this.editor.weaponConfirmState.parentBoneName = project.rigs[0]?.bones.find((bone) => bone.boneId === grip.parentBoneId)?.name ?? ''
+      if (trace !== undefined) this.editor.weaponConfirmState.radius = trace.radiusMeters
+    }
+    for (const [id, clip] of this.get_editor_clips()) {
+      if (!id.startsWith('bake_')) continue
+      this.editor.generatedClips.set(id, clip)
+      this.editor.lastBakedClip = clip
+    }
 
     this.editor.animationStacks.clear()
     for (const stackData of project.animationStacks ?? []) {
@@ -265,7 +368,7 @@ export class WorkbenchSession {
     const byClip = new Map(existing.map((s) => [s.targetClipId, s]))
     for (const [clipId, stack] of this.editor.animationStacks.entries()) {
       const data = stack.export_data()
-      if (data.layers.length > 0 || byClip.has(clipId) || this.get_editor_clips().has(clipId)) byClip.set(clipId, data)
+      if (data.layers.length > 0 || byClip.has(clipId)) byClip.set(clipId, data)
     }
     this.project.animationStacks = Array.from(byClip.values())
   }
@@ -280,6 +383,58 @@ export class WorkbenchSession {
     return this.clipOwnership.clips_for_rig(editor.registry.get_rig_id(), this.host.get_active_clips(), this.ownership_rigs())
   }
 
+  public available_clips (editor = this.editor): Map<string, AnimationClip> {
+    return new Map([...this.get_editor_clips(editor), ...editor.generatedClips])
+  }
+
+  public remember_bake (clip: AnimationClip): void {
+    this.editor.lastBakedClip = clip
+    this.editor.generatedClips.set(`bake_${clip.uuid}`, clip)
+  }
+
+  public preview_clip (clipId: string): boolean {
+    const clip = this.available_clips().get(clipId)
+    if (clip === undefined) return false
+    const archived = this.archivedCharacters.find((character) => character.meshes.some((mesh) => this.editor.meshes.includes(mesh)))
+    this.testModeActive = false
+    this.editor.selectedClipId = clipId
+    this.stop_preview()
+    if (archived !== undefined) {
+      this.previewMixer = new AnimationMixer(archived.root)
+    } else if (this.editor.generatedClips.has(clipId) || this.editors.size > 1) {
+      this.host.pause_clip?.()
+      this.previewMixer = new AnimationMixer(this.editor.meshes[0])
+    } else {
+      this.previewOnHost = this.host.play_clip !== undefined
+      this.host.play_clip?.(clipId)
+    }
+    this.previewMixer?.clipAction(clip).play()
+    this.render()
+    return true
+  }
+
+  public preview_result (clip: AnimationClip): void {
+    this.stop_preview()
+    this.testModeActive = false
+    this.host.pause_clip?.()
+    const archived = this.archivedCharacters.find((character) =>
+      character.meshes.some((mesh) => this.editor.meshes.includes(mesh)))
+    const root = archived?.root ?? this.editor.meshes[0]
+    if (root === undefined) return
+    this.previewMixer = new AnimationMixer(root)
+    this.previewMixer.clipAction(clip).play()
+    this.render()
+  }
+
+  public stop_preview (): void {
+    if (this.previewOnHost) this.host.pause_clip?.()
+    this.previewOnHost = false
+    this.previewMixer?.stopAllAction()
+    this.previewMixer = null
+  }
+
+  public is_previewing (): boolean { return this.previewMixer !== null || this.previewOnHost }
+
   private ownership_rigs (): OwnershipRig[] {
     return Array.from(this.editors, ([rigId, editor]) => ({
       rigId,
@@ -293,13 +448,19 @@ export class WorkbenchSession {
     return this.clipOwnership.unassigned(this.host.get_active_clips(), this.ownership_rigs())
   }
 
-  public get_editor_clip_id (): string | null {
+  public get_editor_clip_id (editor = this.editor): string | null {
     const current = this.host.get_current_clip_id()
-    const clips = this.get_editor_clips()
-    return current !== null && clips.has(current) ? current : clips.keys().next().value ?? null
+    const clips = this.get_editor_clips(editor)
+    const selected = editor.selectedClipId
+    if (selected !== null && (clips.has(selected) || editor.generatedClips.has(selected))) return selected
+    return current !== null && clips.has(current) ? current : clips.keys().next().value ?? editor.generatedClips.keys().next().value ?? null
   }
 
   public activate_editor (editor: RigEditorContext): void {
+    if (this.editor !== editor) {
+      this.host.viewport?.stop()
+      this.stop_preview()
+    }
     const full = this.otherRigs === null ? this.project
       : merge_rig_project(this.project, this.otherRigs, this.editor.registry.get_rig_id())
     this.editor = editor
@@ -388,6 +549,7 @@ export class WorkbenchSession {
     const rigData = this.editor.registry.register_skeleton(skeleton, meshes, savedRigData)
     if (this.editor.registry.get_pending_reviews().length > 0) return
     this.project.rigs = [rigData]
+    const wasInitialized = this.editor.initialized
     this.editor.initialized = true
     this.refresh_clip_metadata()
 
@@ -435,9 +597,9 @@ export class WorkbenchSession {
       const defCombat = this.create_default_combat_profile(skeleton, activeProfile)
       this.project.combatProfiles.push(defCombat)
       this.editor.combatGraph = CombatAuthoringGraph.from_combat_profile(defCombat)
-    } else if (this.project.combatGraphs !== undefined && this.project.combatGraphs.length > 0) {
+    } else if (!wasInitialized && this.project.combatGraphs !== undefined && this.project.combatGraphs.length > 0) {
       this.editor.combatGraph = new CombatAuthoringGraph(this.project.combatGraphs[0])
-    } else {
+    } else if (!wasInitialized) {
       this.editor.combatGraph = CombatAuthoringGraph.from_combat_profile(this.project.combatProfiles[0])
     }
 
@@ -587,7 +749,7 @@ export class WorkbenchSession {
   }
 
   public refresh_clip_metadata (editor = this.editor): void {
-    for (const [clipId, clip] of this.get_editor_clips(editor)) {
+    for (const [clipId, clip] of this.available_clips(editor)) {
       const existing = this.project.clips.find((entry) => entry.clipId === clipId)
       if (existing !== undefined) {
         existing.name = clip.name
@@ -601,21 +763,89 @@ export class WorkbenchSession {
     }
   }
 
-  private async build_assets_for_package (project: MotionProject): Promise<Map<string, Uint8Array>> {
+  public snapshot_rig_settings (): Array<[string, WorkbenchRigDraft]> {
+    return Array.from(this.editors, ([rigId, editor]) => [rigId, {
+      label: editor.label, selectedClipId: this.get_editor_clip_id(editor),
+      bakedClipIds: [...editor.generatedClips.keys()], tail: editor.tailFormState,
+      weapon: editor.weaponConfirmState, recipe: editor.activeRecipe, selectedBone: editor.selectedEditBoneName,
+      wingMode: editor.wingMode, wingSpan: editor.wingSpanMeters, wingFrequency: editor.wingFreqHz,
+      wingRoots: [editor.manualWingLeftBoneName, editor.manualWingRightBoneName],
+      tailPreset: editor.tailPreset, gait: editor.selectedGaitPreset,
+      targetSpeed: editor.calibrationTargetSpeedMps, weaponObjectName: editor.importedWeaponObject?.name,
+      weaponName: editor.importedWeaponName || undefined
+    }])
+  }
+
+  public restore_rig_settings (settings: Array<[string, WorkbenchRigDraft]>): void {
+    for (const [id, saved] of settings) {
+      const editor = this.editors.get(id)
+      if (editor === undefined) continue
+      editor.label = saved.label
+      editor.selectedClipId = saved.selectedClipId
+      editor.selectedEditBoneName = saved.selectedBone
+      editor.tailFormState = saved.tail
+      editor.weaponConfirmState = saved.weapon
+      editor.activeRecipe = saved.recipe
+      editor.wingMode = saved.wingMode
+      editor.wingSpanMeters = saved.wingSpan ?? editor.wingSpanMeters
+      editor.wingFreqHz = saved.wingFrequency ?? editor.wingFreqHz
+      if (saved.wingRoots !== undefined) {
+        [editor.manualWingLeftBoneName, editor.manualWingRightBoneName] = saved.wingRoots
+      }
+      editor.tailPreset = saved.tailPreset
+      editor.selectedGaitPreset = saved.gait
+      editor.calibrationTargetSpeedMps = saved.targetSpeed
+      for (const clipId of saved.bakedClipIds) {
+        const clip = this.get_editor_clips(editor).get(clipId)
+        if (clip === undefined) continue
+        editor.generatedClips.set(clipId, clip)
+        editor.lastBakedClip = clip
+      }
+      if (saved.weaponObjectName !== undefined) {
+        const bone = editor.skeleton.bones.find((b) => b.getObjectByName(saved.weaponObjectName!) !== undefined)
+        editor.importedWeaponObject = bone?.getObjectByName(saved.weaponObjectName) ?? null
+        editor.importedWeaponName = saved.weaponName ?? ''
+      }
+    }
+  }
+
+  public asset_fingerprint (rigId: string, editor: RigEditorContext, project: MotionProject): string {
+    return JSON.stringify([
+      project.rigs.find((rig) => rig.rigId === rigId),
+      editor.meshes.map((mesh) => [mesh.uuid, mesh.geometry.uuid, ...Object.values(mesh.geometry.attributes)
+        .map((attribute) => attribute instanceof BufferAttribute ? attribute.version : attribute.data.version)]),
+      Array.from(this.available_clips(editor), ([id, clip]) => [id, clip.uuid, clip.name]),
+      editor.importedWeaponObject?.uuid,
+      this.host.get_attached_props?.().filter((prop) => prop.parentBone !== null && editor.skeleton.bones.includes(prop.parentBone))
+        .map(({ object, parentBone }) => [object.uuid, parentBone?.uuid, object.position.toArray(), object.quaternion.toArray(), object.scale.toArray()])
+    ])
+  }
+
+  public async build_assets_for_package (
+    project: MotionProject, recovery = false, preserveKeys = recovery
+  ): Promise<Map<string, Uint8Array>> {
     const blobs = new Map(this.archivedAssets)
     for (const [rigId, editor] of this.editors) {
-      const clips = new Map(this.get_editor_clips(editor))
-      if (editor.lastBakedClip !== null) clips.set(editor.lastBakedClip.name, editor.lastBakedClip)
-      const bytes = await this.host.build_character_glb_bytes?.(Array.from(clips.values()), editor.meshes)
-      if (bytes === null || bytes === undefined || bytes.byteLength === 0) continue
+      const clips = this.available_clips(editor)
       const existing = project.assets.find((asset) => asset.kind === 'character' && asset.rigId === rigId)
+      const fingerprint = recovery ? this.asset_fingerprint(rigId, editor, project) : ''
+      const cached = recovery ? this.recoveryAssets.get(rigId) : undefined
+      const bytes = cached?.fingerprint === fingerprint
+        ? cached.bytes
+        : await this.host.build_character_glb_bytes?.(Array.from(clips.values()), editor.meshes, preserveKeys)
+      if (bytes === null || bytes === undefined || bytes.byteLength === 0) {
+        if (recovery) throw new Error(`Could not save the model for ${editor.label}.`)
+        continue
+      }
+      const hash = bytes === cached?.bytes ? cached.hash : compute_content_hash(bytes)
+      if (recovery) this.recoveryAssets.set(rigId, { fingerprint, bytes, hash })
       const path = existing?.path ?? (project.rigs.length === 1 ? 'character.glb' : `characters/${encodeURIComponent(rigId)}.glb`)
       const asset = {
         assetId: existing?.assetId ?? `character_${rigId}`,
         kind: 'character' as const,
         path,
         format: 'glb' as const,
-        hash: compute_content_hash(bytes),
+        hash,
         rigId,
         clipIds: Array.from(clips.keys())
       }
@@ -640,37 +870,60 @@ export class WorkbenchSession {
         if (asset !== undefined) actor.characterAssetId = asset.assetId
       }
     }
+    if (recovery) {
+      const missing = project.assets.find((asset) => !blobs.has(asset.path))
+      if (missing !== undefined) throw new Error(`Project asset "${missing.path}" is missing.`)
+    }
     return blobs
   }
 
-  public async run_validated_export (preset: UniversalExportPreset): Promise<void> {
+  private export_clips (preset: UniversalExportPreset, override?: AnimationClip): AnimationClip[] {
+    const available = this.available_clips()
+    if (preset !== 'glb-standard' && preset !== 'fbx-standard') return Array.from(available.values())
+    const id = this.get_editor_clip_id()
+    const selected = override ?? (id === null ? undefined : available.get(id))
+    return selected === undefined ? [] : [selected]
+  }
+
+  public inspect_export (preset: UniversalExportPreset): UniversalExportInspectionReport {
+    return UniversalExportCenter.inspect_for_export({
+      preset,
+      project: this.get_project(),
+      skinnedMeshes: this.editor.meshes,
+      skeleton: this.editor.skeleton,
+      registry: this.editor.registry,
+      clips: this.export_clips(preset),
+      profile: this.project.rigProfiles[0]
+    })
+  }
+
+  public async run_validated_export (
+    preset: UniversalExportPreset, options: { preview?: boolean, clip?: AnimationClip } = {}
+  ): Promise<void> {
     const meshes = this.editor.meshes
     if (meshes.length === 0) {
-      this.log('Load a rigged character first before exporting.')
+      this.log('Load a rigged character first before exporting.', 'warning', 'open-character')
       return
     }
-    if (this.exportInProgress) return
+    if (this.is_busy()) return
     if (Array.from(this.editors.values()).some((editor) => editor.registry.get_pending_reviews().length > 0)) {
-      this.log('Review bone identities for each character before exporting.')
+      this.log('Review bone identities for each character before exporting.', 'warning', 'review-rig')
       return
     }
     const unowned = this.get_unassigned_clips().filter((clip) => clip.reason !== 'owner-unloaded')
     if (unowned.length > 0) {
-      this.log(`Assign ${unowned.length} animation clip(s) to a character before exporting: ${unowned.map((clip) => `"${clip.name}"`).join(', ')}.`)
-      this.render()
+      this.log(`Assign ${unowned.length} animation clip(s) to a character before exporting: ${unowned.map((clip) => `"${clip.name}"`).join(', ')}.`, 'warning', 'assign-clips')
       return
     }
     this.refresh_clip_metadata()
     this.sync_animation_stacks_to_project()
     const project = structuredClone(this.get_project())
     const skel = this.editor.skeleton
-    const clips = Array.from(this.get_editor_clips().values())
-    if (this.editor.lastBakedClip !== null && !clips.includes(this.editor.lastBakedClip)) {
-      clips.push(this.editor.lastBakedClip)
-    }
+    const clips = this.export_clips(preset, options.clip)
 
     this.exportInProgress = true
-    this.view.set_busy(true)
+    this.job = preset === 'm2m-project' ? 'Saving Project ZIP' : 'Checking project and preparing export'
+    this.log(this.job, 'working')
     try {
       const result = await UniversalExportCenter.execute_validated_export({
         preset,
@@ -682,31 +935,37 @@ export class WorkbenchSession {
         profile: this.project.rigProfiles[0],
         exportBakedClip: this.host.export_baked_clip !== undefined
           ? async (fmt) => {
-            const clipToExport = this.editor.lastBakedClip ?? clips[0]
+            const clipToExport = clips[0]
             if (clipToExport === undefined) {
               throw new Error('No animation clip available to export.')
             }
             await this.host.export_baked_clip!(clipToExport, fmt, clipToExport.name, meshes)
           }
           : undefined,
-        buildAssetBlobs: () => this.build_assets_for_package(project),
+        buildAssetBlobs: () => this.build_assets_for_package(project, false, preset === 'm2m-project'),
         recordedInputs: this.playtest.get_recorded_frames()
       })
 
       this.lastExportInspection = result.report
       if (result.blocked || !result.executed) {
-        this.log(result.reason)
+        this.log(result.reason, 'error', 'inspect-export')
         return
       }
       if (result.bytes !== undefined && result.filename !== undefined && result.mimeType !== undefined) {
-        this.trigger_download(result.bytes, result.filename, result.mimeType)
+        if (options.preview === true && preset === 'standalone-player') {
+          const { show_player_export_preview } = await import('./PlayerExportPreview.ts')
+          await show_player_export_preview(result.bytes)
+        } else {
+          this.trigger_download(result.bytes, result.filename, result.mimeType)
+        }
       }
       this.log(result.reason)
     } catch (err) {
-      this.log(`Validated export error: ${err instanceof Error ? err.message : String(err)}`)
+      this.log(`Validated export error: ${err instanceof Error ? err.message : String(err)}`, 'error', 'inspect-export')
     } finally {
       this.exportInProgress = false
-      this.view.set_busy(false)
+      this.job = null
+      this.render()
     }
   }
 

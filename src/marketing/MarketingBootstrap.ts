@@ -7,8 +7,9 @@ import { ModelVariationSwitcher } from '../lib/processes/animations-listing/Mode
 import { RigConfig } from '../lib/RigConfig'
 import { open_upload_character_modal } from '../lib/MixamoShell'
 import { RiggedCharacterStore, type RiggedCharacterHandoff } from '../lib/RiggedCharacterStore'
-import { ProModeManager } from '../lib/ProModeManager'
+import { inherit_automatic_skin_metadata } from '../lib/solvers/HumanoidSkinRepair'
 import { Utility } from '../lib/Utilities'
+import { get_workbench_task } from '../lib/workbench/QuickStartTasks'
 
 export class MarketingBootstrap {
   private mesh2motion_engine: Mesh2MotionEngine
@@ -123,7 +124,7 @@ export class MarketingBootstrap {
     })
   }
 
-  public setup_model_buttons (auto_click_default: boolean = true): void {
+  public setup_model_buttons (auto_click_default: boolean = true, example?: SkeletonType): void {
     const model_section = document.querySelector('#skeleton-buttons')
     if (model_section === null) return
 
@@ -151,7 +152,7 @@ export class MarketingBootstrap {
 
       model_section.appendChild(model_button)
 
-      if (rig.skeleton_type === SkeletonType.Human) {
+      if (rig.skeleton_type === (example ?? SkeletonType.Human)) {
         default_button = model_button
       }
       if (rig.skeleton_type === this.skeleton_type) {
@@ -179,6 +180,7 @@ export class MarketingBootstrap {
       const skinned_meshes: SkinnedMesh[] = []
       gltf.scene.traverse((child) => {
         if (child instanceof SkinnedMesh) {
+          inherit_automatic_skin_metadata(child)
           child.castShadow = true
           child.receiveShadow = true
           skinned_meshes.push(child)
@@ -220,7 +222,7 @@ export class MarketingBootstrap {
       const display_name = event.detail.display_name as string | undefined
 
       this.mesh2motion_engine.animations_listing_step.swap_skinned_meshes(
-        this.mesh2motion_engine.scene, skinned_meshes
+        this.mesh2motion_engine.scene, skinned_meshes, event.detail.fit_humanoid === true
       )
       this.mesh2motion_engine.animations_listing_step.apply_model_variation_pelvis_position_scale(pelvis_position_scale)
       this.mesh2motion_engine.animations_listing_step.apply_model_variation_arm_extension(expand_arms)
@@ -236,20 +238,32 @@ export class MarketingBootstrap {
     // event after the DOM is fully loaded for HTML elements
     document.addEventListener('DOMContentLoaded', () => {
       this.setup_mixamo_shell_controls()
-      const requested_tab = new URLSearchParams(window.location.search).get('tab')
+      const params = new URLSearchParams(window.location.search)
+      const requested_tab = params.get('tab')
       this.set_left_tab(requested_tab === 'characters' ? 'characters' : 'animations')
 
-      ProModeManager.getInstance().addEventListener('pro-mode-changed', (ev) => {
-        const enabled = (ev as CustomEvent<{ enabled: boolean }>).detail.enabled
-        if (!enabled && this.skeleton_type !== SkeletonType.Human && this.skeleton_type !== SkeletonType.None) {
-          document.querySelector<HTMLButtonElement>(`#load-${SkeletonType.Human}-model-button`)?.click()
-        }
-      })
-
-      void this.try_load_rigged_handoff().then((loaded) => {
+      const task = get_workbench_task(params.get('task'))
+      const recoveryId = params.get('recover')
+      const example = params.get('example') === 'dragon' ? SkeletonType.Dragon : undefined
+      const openWorkbench = (): void => {
+        if (task === undefined && recoveryId === null && params.get('open') !== 'project') return
+        void this.mesh2motion_engine.workbench.open_route({ task, recoveryId: recoveryId ?? undefined })
+          .catch((error: unknown) => {
+            console.error('Could not open the Workbench', error)
+            const toggle = document.querySelector('#m2m-workbench-toggle')
+            if (toggle !== null) toggle.textContent = 'Workbench failed to load. Retry'
+          })
+      }
+      if (recoveryId !== null) {
+        this.setup_model_buttons(false)
+        openWorkbench()
+        return
+      }
+      void (example === undefined ? this.try_load_rigged_handoff() : Promise.resolve(false)).then((loaded) => {
         if (!loaded) {
-          this.setup_model_buttons(true) // automatically trigger the human once we begin for the default
+          this.setup_model_buttons(true, example)
         }
+        openWorkbench()
       })
     }) // end the DOMContentLoaded function
 

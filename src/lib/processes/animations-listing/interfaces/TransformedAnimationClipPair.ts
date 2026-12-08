@@ -1,10 +1,13 @@
 import { type AnimationClip } from 'three'
+import { type HumanoidAnimationFit } from '../HumanoidAnimationFit.ts'
+import { type ImportedMotionSource } from '../ImportedMotionSource.ts'
 
 export type AnimationSourceType = 'default-library' | 'custom-import' | 'saved-native'
 
 export interface AnimationClipMetadata {
   source_type: AnimationSourceType
   tags: string[]
+  pack?: string
   saved_id?: string
   preview_frames?: string[]
 }
@@ -28,4 +31,7 @@ export interface TransformedAnimationClipPair {
    * Extendable metadata for this animation clip.
    */
   metadata: AnimationClipMetadata
+  /** Authored rest pose of a built-in human clip, when available. */
+  source_pose?: HumanoidAnimationFit
+  imported_motion?: ImportedMotionSource
 }

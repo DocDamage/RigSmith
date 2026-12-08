@@ -1,3 +1,4 @@
+import { ProModeManager } from './ProModeManager.ts'
 import { RigConfig } from './RigConfig.ts'
 import {
   BoneNamingStructure,
@@ -83,11 +84,7 @@ export class DOMUtilities {
     mount.style.gap = '0.25rem'
 
     mount.innerHTML = `
-      <label id="mx-global-pro-pill" class="mx-pro-nav-pill" title="Toggle Pro Mode (reveals advanced RigSmith tools & controls at every step)">
-        <input type="checkbox" id="mx-global-pro-toggle" aria-label="Pro Mode" />
-        <span class="mx-pro-nav-track" aria-hidden="true"><span class="mx-pro-nav-thumb"></span></span>
-        <span class="mx-pro-nav-label">PRO</span>
-      </label>
+      ${ProModeManager.render_global_toggle_markup()}
       <span class="mx-offline-badge" title="Running locally offline">OFFLINE</span>
       <a href="${nav_links.support_href}" id="nav-support-mesh2motion" target="_blank" title="Support the upstream Mesh2Motion project">💗</a>
       <a href="${nav_links.github_href}" id="nav-github" target="_blank" title="Source Repository">
@@ -141,7 +138,7 @@ export class DOMUtilities {
             <span id="total-time">0f</span>
           </span>
 
-          <input type="range" id="animation-scrubber" min="0" max="100" step="any" value="0" disabled />
+          <input type="range" id="animation-scrubber" aria-label="Animation position" min="0" max="100" step="any" value="0" disabled />
 
           <div id="skeleton-toggle" class="styled-checkbox icon-toggle">
             <input type="checkbox" id="show-skeleton-checkbox" name="show-skeleton" value="show" style="display: none" />

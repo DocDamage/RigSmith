@@ -417,21 +417,19 @@ export class EventListeners {
     })
 
     this.bootstrap.ui.dom_bind_pose_button?.addEventListener('click', () => {
-      if (this.bootstrap.is_mixamo_marker_mode_active() && this.bootstrap.mixamo_marker_overlay !== null) {
-        this.bootstrap.mixamo_marker_overlay.apply_to_skeleton(this.bootstrap.edit_skeleton_step.skeleton())
-      }
-
       this.bootstrap.setup_weight_skinning_config()
 
       // the weight painting step is optional, so skip it unless the user
       // enabled it while positioning the bones (Pro mode)
-      const weight_paint_step_enabled = ProModeManager.getInstance().is_pro() &&
-        (this.bootstrap.ui.dom_enable_weight_paint_step?.checked ?? false)
+      const weight_paint_step_enabled = this.bootstrap.ui.dom_enable_weight_paint_step?.checked ?? false
       this.bootstrap.process_step_changed(
         weight_paint_step_enabled ? ProcessStep.WeightPainting : ProcessStep.BindPose)
     })
 
     // Mixamo Auto-Rigger Marker Controls (Standard mode)
+    document.querySelector('#mx-prepare-character')?.addEventListener('click', () => {
+      this.bootstrap.prepare_character()
+    })
     document.querySelector<HTMLInputElement>('#mx-marker-symmetry')?.addEventListener('change', (event) => {
       const checked = (event.target as HTMLInputElement).checked
       this.bootstrap.mixamo_marker_overlay?.set_symmetry_enabled(checked)

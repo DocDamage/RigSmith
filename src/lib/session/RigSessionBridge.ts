@@ -61,9 +61,13 @@ export class RigSessionBridge {
   }
 
   /** Shows the restore banner if a session was saved and nothing has been loaded yet. */
-  public async offer_restore (): Promise<void> {
+  public async offer_restore (resume = false): Promise<void> {
     const draft = await this.store.load()
     if (draft === null || this.engine.process_step !== ProcessStep.LoadModel) return
+    if (resume) {
+      await this.restore(draft)
+      return
+    }
 
     const load_model_tools = document.querySelector('#load-model-tools')
     if (load_model_tools === null) return
@@ -132,11 +136,12 @@ export class RigSessionBridge {
 
   private apply_rig (rig: RigSessionRigState, geometry_matches: boolean): void {
     const edit_skeleton = this.engine.edit_skeleton_step
-    apply_bone_transforms(edit_skeleton.skeleton(), rig.bones)
+    const skeleton = edit_skeleton.skeleton()
+    apply_bone_transforms(skeleton, rig.bones)
 
-    // Markers are only moved, not re-applied: the saved bones already are the result of
-    // applying them, and the solver starts from the current pose, so solving again would
-    // shift the bones slightly (~mm) from what the user left.
+    // Restore missing markers, such as ankles in older sessions, from the saved bones.
+    // The saved marker positions take precedence where present.
+    this.engine.mixamo_marker_overlay?.sync_from_skeleton(skeleton)
     if (rig.markers !== null) {
       this.engine.mixamo_marker_overlay?.set_marker_positions(rig.markers)
     }

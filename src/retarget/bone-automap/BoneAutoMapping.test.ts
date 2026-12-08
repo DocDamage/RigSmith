@@ -84,6 +84,17 @@ describe('BoneChainResolver', () => {
     expect(slot_of(unreal, 'lowerarm_l')).toBe(BoneSlot.LowerArm)
     expect(slot_of(unreal, 'upperarm_l')).toBe(BoneSlot.UpperArm)
   })
+
+  it('finishes mapping when a shared FBX joint appears twice in the hierarchy', () => {
+    const bones = BoneChainResolver.build_metadata([
+      { name: 'upperarm_l', parent_name: null },
+      { name: 'lowerarm_l', parent_name: 'upperarm_l' },
+      { name: 'hand_l', parent_name: 'lowerarm_l' },
+      { name: 'hand_l', parent_name: 'hand_l' }
+    ])
+    expect(slot_of(bones, 'hand_l')).toBe(BoneSlot.Hand)
+    expect(slot_of(bones, 'lowerarm_l')).toBe(BoneSlot.LowerArm)
+  })
 })
 
 describe('canonical slot mapping', () => {

@@ -4,11 +4,19 @@
 
 RigSmith is a browser-based studio for rigging 3D characters, editing and retargeting animation, and testing motion and combat. Import a character or start with a built-in humanoid or creature, then export animated GLB or FBX files or a playable web package.
 
+Open **Quick Start** to choose a task, try a bundled example, or continue a project. **Basic** shows guided controls. **Pro** reveals precision controls while keeping the project, selection, and active Workbench jobs in place.
+
 ## Feature tour
 
 ### Characters and Animation Studio
 
 Browse built-in characters and creature rigs, or bring a character you rigged yourself. Search and preview clips, adjust playback, attach props to either hand, and animate or export the character. Pro mode adds batch export, bone-naming options, and animation extraction from imported humanoid and creature rigs.
+
+Choose **Import Animation Folder** in Animation Studio to scan a folder and its subfolders for FBX, GLB, glTF, and ZIP files. RigSmith saves usable clips to the active rig's library and groups them by source pack, subfolder, or shared action names. Use **All packs** to browse a specific group. For glTF, keep its companion files in the same folder tree.
+
+RigSmith fits imported humanoid motion to the active character's bind pose and limb proportions. It uses the source clip's foot clearance to ground floor contacts while preserving the original vertical travel. Saved imports retain the original skeleton and keyframes so RigSmith can refit them when you change characters. If an older saved clip has only its baked motion, import its source once to enable refitting.
+
+To import raw Unreal animation assets, open RigSmith locally with `npm run dev -- --host 127.0.0.1`. Select a folder containing the `.uasset` animation sequences and their source skeletons, along with any companion package files. RigSmith converts them on your computer using a standalone decoder, with no Unreal Engine installation. The first conversion may need the .NET SDK and network access to build the decoder. The hosted app supports the standard animation formats listed above.
 
 ![Character library with creature rig filters and a 3D preview](docs/screenshots/character-library.webp)
 
@@ -24,7 +32,7 @@ Browse built-in characters and creature rigs, or bring a character you rigged yo
 
 ### Auto-Rigger and weight painting
 
-Import a GLB or FBX model. For glTF or COLLADA models with external assets, upload a ZIP containing the model, buffers, and textures. Orient the mesh, choose a skeleton, and place the joints. Pro mode exposes direct bone editing and an optional weight-painting step, where you can inspect and adjust deformation before export.
+Import a GLB or FBX model. Upload a ZIP for OBJ, FBX, glTF, or Collada models with external assets. Include the model, textures, and any referenced material or buffer files. Use **Prepare Character** to align an upright humanoid and suggest joints. Check the joints, bind the mesh, and try the reference motions before opening Studio. Creature templates use the 3D joint editor. Pro exposes template and scale settings, direct bone editing, weight painting, and multi-clip export.
 
 <table>
   <tr><th>Orient the model</th><th>Place joint markers</th></tr>
@@ -53,16 +61,20 @@ Choose **Resume** when you return to the Auto-Rigger to recover a draft saved in
 
 ### Motion & Combat Workbench
 
-Open **Motion & Combat** in Studio to use these workspaces.
+Open **Motion & Combat** in Studio to use these workspaces. Use the arrow keys to move between tabs and `Ctrl`/`Cmd` + `K` to find an action while the Workbench is open.
 
 | Workspace | What you can do |
 | --- | --- |
-| Rig & AI | Inspect rig anatomy and capabilities, edit bones, and set up tails, wings, or secondary motion. |
-| Anim Editor | Layer and bake clip edits, preview the timeline, and build a motion-matching database. |
-| Locomotion | Detect foot contacts, preview grounding and leg IK, calibrate gaits, and bake motion. |
-| Combat Graph | Connect combo actions and fit colliders for combat and equipped props. |
+| Rig & Creatures | Review anatomy and set up tails and wings. Drag tail handles in the viewport. Pro adds bone-chain editing, numeric tail direction, and manual wing roots. |
+| Animation | Layer, compare repair previews, and bake clips. Pro adds limb targets and pose guides, key simplification, and motion-matching analysis. |
+| Foot Placement | Find and review foot plants, preview grounding, calibrate gaits, and bake motion. Pro adds direct editing of plant intervals. |
+| Combat | Attach a prop, adjust the grip and tip in the viewport, and set an attack window. Pro reveals numeric anchors and graph compilation. |
 | Studio & Test | Launch a test arena, inspect diagnostics, and record or replay inputs. |
-| Export & Auto | Validate assets, run batch automation, save RigSmith projects, and export playable web packages. |
+| Save & Export | Check assets, preview named batch recipes, and export by destination. Pro adds recipe stages, contact thresholds, clip scope, and direct format choice. |
+
+Workbench checkpoints save in the current browser and appear in **Quick Start**. Use **Save Project ZIP** for a portable copy. If a ZIP and a browser checkpoint share a project, RigSmith asks which version to open.
+
+In Studio, Pro also exposes animation selection for batch download, mirroring, the prop dock, naming, and FBX presets. Retarget and Remix remain available in both modes. Essential rig mapping and export checks are visible regardless of mode. The Actions dialog includes shortcut and panel layout settings.
 
 <table>
   <tr><th>Rig &amp; AI</th><th>Animation Editor</th></tr>
@@ -84,7 +96,7 @@ Open **Motion & Combat** in Studio to use these workspaces.
 
 ### Standalone Player
 
-Export a playable web package from the Workbench and serve the extracted folder with a static web server to play the exported scenario in a browser.
+Choose **Playable browser demo** in the Workbench and select **Test Export Here** to run the verified package inside RigSmith. After downloading, extract the ZIP and run `python launch-player.py` with Python 3. The package also includes static-server instructions in `README-PLAYER.txt`.
 
 ![An exported RigSmith scenario open in the standalone browser player](docs/screenshots/standalone-player.webp)
 

@@ -1,10 +1,12 @@
 import { type GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
-import { type AnimationClip, type Group, type Object3D } from 'three'
+import { LoadingManager, type AnimationClip, type Group, type Object3D } from 'three'
 import { FBXLoader } from '../../io/FBXLoader.ts'
 import { AnimationUtility } from './AnimationUtility.ts'
-import { type SkeletonType } from '../../enums/SkeletonType.ts'
+import { SkeletonType } from '../../enums/SkeletonType.ts'
 import { RigConfig } from '../../RigConfig.ts'
+import { Utility } from '../../Utilities.ts'
+import { HumanoidAnimationFit } from './HumanoidAnimationFit.ts'
 import { type AnimationClipMetadata, type TransformedAnimationClipPair } from './interfaces/TransformedAnimationClipPair.ts'
 import { LoadError, NoAnimationsError } from './AnimationImportErrors.ts'
 import { type AnimationLoadProgress } from './interfaces/AnimationLoadProgress'
@@ -22,6 +24,11 @@ export class AnimationLoader extends EventTarget {
   private total_files: number = 0
 
   private skeleton_type: SkeletonType | null = null
+
+  constructor () {
+    super()
+    this.fbx_loader.animationOnly = true
+  }
 
   private create_default_metadata (): AnimationClipMetadata {
     return {
@@ -44,6 +51,48 @@ export class AnimationLoader extends EventTarget {
     this.skeleton_type = skeleton_type
   }
 
+  /** Resolve glTF's external buffers and textures from the same selected folder or archive. */
+  public async load_folder_animation_source (file: File, path: string, resources?: ReadonlyMap<string, File>): Promise<LoadedAnimationSource> {
+    if (resources === undefined) return await this.load_animation_source_file(file)
+
+    const origin = 'https://rigsmith-folder.invalid'
+    const encoded = path.split('/').map(encodeURIComponent).join('/')
+    const directory = new URL('.', `${origin}/${encoded}`).href
+    const manager = new LoadingManager()
+    const urls = new Map<File, string>()
+    const by_path = new Map(Array.from(resources, ([name, entry]) => [name.toLowerCase(), entry]))
+    manager.setURLModifier((reference) => {
+      if (/^(data:|blob:)/.test(reference)) return reference
+      const url = new URL(reference, directory)
+      const resource = url.origin === origin ? by_path.get(decodeURIComponent(url.pathname.slice(1)).toLowerCase()) : undefined
+      if (resource === undefined) throw new LoadError(`The folder is missing ${reference.split('/').pop()}.`)
+      const existing = urls.get(resource)
+      if (existing !== undefined) return existing
+      const object_url = URL.createObjectURL(resource)
+      urls.set(resource, object_url)
+      return object_url
+    })
+    try {
+      const data = await file.arrayBuffer()
+      if (path.toLowerCase().endsWith('.fbx')) {
+        const scene = this.fbx_loader.parse(data, directory)
+        if (scene.animations.length === 0) throw new NoAnimationsError()
+        return { scene, animations: scene.animations }
+      }
+      const result = await new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder).parseAsync(data, directory)
+      if (result.animations.length === 0) throw new NoAnimationsError()
+      const entries = result.parser.json.animations as Array<{ extras?: { unreal?: { sourcePackage?: unknown } } }>
+      const clip_paths = new Map<string, string>()
+      result.animations.forEach((clip, index) => {
+        const package_path = entries[index]?.extras?.unreal?.sourcePackage
+        if (typeof package_path === 'string' && package_path.startsWith('/Game/')) clip_paths.set(clip.name, package_path)
+      })
+      return { scene: result.scene, animations: result.animations, clip_paths }
+    } finally {
+      urls.forEach(object_url => { URL.revokeObjectURL(object_url) })
+    }
+  }
+
   /**
    * Loads one animation GLB from the asset library. Each library GLB holds a single clip.
    * @param file_path GLB file path relative to the static root
@@ -56,7 +105,15 @@ export class AnimationLoader extends EventTarget {
     metadata_override: Partial<AnimationClipMetadata> = {}
   ): Promise<TransformedAnimationClipPair[]> {
     const gltf = await this.gltf_loader.loadAsync(`${this.static_root_path}${file_path}`)
-    return this.process_loaded_animations(gltf.animations, skeleton_scale, metadata_override)
+    const clips = this.process_loaded_animations(gltf.animations, skeleton_scale, metadata_override)
+    if (this.skeleton_type === SkeletonType.Human) {
+      const bones = Utility.bone_list_from_hierarchy(gltf.scene)
+      if (bones.length > 0) {
+        const source_pose = new HumanoidAnimationFit(bones, skeleton_scale)
+        clips.forEach(clip => { clip.source_pose = source_pose })
+      }
+    }
+    return clips
   }
 
   /**

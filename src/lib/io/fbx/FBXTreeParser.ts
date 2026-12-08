@@ -50,17 +50,15 @@ class FBXTreeParser {
 
     }
 
-    parse (): Group {
+    parse (animationOnly = false): Group {
 
         fbxGlobals.connections = this.parseConnections();
 
-        const images = this.parseImages();
-        const textures = this.parseTextures(images);
-        const materials = this.parseMaterials(textures);
+        const materials = animationOnly ? new Map() : this.parseMaterials(this.parseTextures(this.parseImages()));
         const deformers = this.parseDeformers();
-        const geometryMap = new GeometryParser().parse(deformers);
+        const geometryMap = animationOnly ? new Map() : new GeometryParser().parse(deformers);
 
-        this.parseScene(deformers, geometryMap, materials);
+        this.parseScene(deformers, geometryMap, materials, animationOnly);
 
         return fbxGlobals.sceneGraph;
 
@@ -749,11 +747,11 @@ class FBXTreeParser {
     }
 
     // create the main Group() to be returned by the loader
-    parseScene (deformers: any, geometryMap: any, materialMap: any): void {
+    parseScene (deformers: any, geometryMap: any, materialMap: any, animationOnly: boolean): void {
 
         fbxGlobals.sceneGraph = new Group();
 
-        const modelMap = this.parseModels(deformers.skeletons, geometryMap, materialMap);
+        const modelMap = this.parseModels(deformers.skeletons, geometryMap, materialMap, animationOnly);
 
         const modelNodes = fbxGlobals.fbxTree.Objects.Model;
 
@@ -894,7 +892,7 @@ class FBXTreeParser {
     }
 
     // parse nodes in FBXTree.Objects.Model
-    parseModels (skeletons: any, geometryMap: any, materialMap: any): Map<number, Object3D> {
+    parseModels (skeletons: any, geometryMap: any, materialMap: any, animationOnly: boolean): Map<number, Object3D> {
 
         const modelMap = new Map();
         const modelNodes = fbxGlobals.fbxTree.Objects.Model;
@@ -905,7 +903,7 @@ class FBXTreeParser {
             const node = modelNodes[nodeID];
             const relationships = fbxGlobals.connections.get(id);
 
-            let model: any = this.buildSkeleton(relationships, skeletons, id, node.attrName);
+            let model: any = this.buildSkeleton(relationships, skeletons, id, node.attrName, animationOnly);
 
             if (!model) {
 
@@ -918,10 +916,10 @@ class FBXTreeParser {
                         model = this.createLight(relationships);
                         break;
                     case 'Mesh':
-                        model = this.createMesh(relationships, geometryMap, materialMap);
+                        model = animationOnly ? new Group() : this.createMesh(relationships, geometryMap, materialMap);
                         break;
                     case 'NurbsCurve':
-                        model = this.createCurve(relationships, geometryMap);
+                        model = animationOnly ? new Group() : this.createCurve(relationships, geometryMap);
                         break;
                     case 'LimbNode':
                     case 'Root':
@@ -950,7 +948,7 @@ class FBXTreeParser {
 
     }
 
-    buildSkeleton (relationships: any, skeletons: any, id: number, name: any): Bone | null {
+    buildSkeleton (relationships: any, skeletons: any, id: number, name: any, animationOnly: boolean): Bone | null {
 
         let bone: any = null;
 
@@ -964,6 +962,11 @@ class FBXTreeParser {
 
                     if (rawBone.ID === parent.ID) {
 
+                        // A motion-only load needs one joint per FBX model, even if several skins share it.
+                        if (animationOnly && bone !== null) {
+                            skeleton.bones[i] = bone;
+                            return;
+                        }
                         const subBone = bone;
                         bone = new Bone();
 

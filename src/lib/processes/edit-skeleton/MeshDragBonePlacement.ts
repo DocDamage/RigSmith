@@ -7,13 +7,18 @@ import { type StepEditSkeleton } from './StepEditSkeleton.ts'
 import { type StepLoadModel } from '../load-model/StepLoadModel.ts'
 import { type StepWeightSkin } from '../weight-skin/StepWeightSkin.ts'
 import { type PerspectiveCamera, type Vector3, type Object3D, type Skeleton } from 'three'
+import { joint_client_to_ndc, project_joint_to_client } from './JointViewportProjection.ts'
 
 export class MeshDragBonePlacement {
   private orbit_controls: OrbitControls | undefined = undefined
   private is_dragging_mode_active: boolean = false
+  private readonly grab_offset = new THREE.Vector2()
+  private drag_start: THREE.Vector2 | null = null
+  private orbit_was_enabled = false
 
   constructor (
     private readonly camera: PerspectiveCamera,
+    private readonly canvas: HTMLCanvasElement,
     private readonly edit_skeleton_step: StepEditSkeleton,
     private readonly load_model_step: StepLoadModel,
     private readonly weight_skin_step: StepWeightSkin,
@@ -44,6 +49,7 @@ export class MeshDragBonePlacement {
 
     if (this.is_dragging_mode_active && !using_mesh_drag_mode) {
       this.is_dragging_mode_active = false
+      this.drag_start = null
       if (this.orbit_controls !== undefined) {
         this.orbit_controls.enabled = true
       }
@@ -81,22 +87,16 @@ export class MeshDragBonePlacement {
       return false
     }
 
+    const origin = project_joint_to_client(closest_bone.getWorldPosition(new THREE.Vector3()), this.camera, this.canvas.getBoundingClientRect())
+    if (origin === null) return false
+    this.drag_start = new THREE.Vector2(mouse_event.clientX, mouse_event.clientY)
+    this.grab_offset.copy(origin).sub(this.drag_start)
     this.edit_skeleton_step.set_currently_selected_bone(closest_bone)
-    this.edit_skeleton_step.store_bone_state_for_undo()
-
-    if (this.edit_skeleton_step.independent_bone_movement.is_enabled()) {
-      const mirror_bone = this.edit_skeleton_step.is_mirror_mode_enabled()
-        ? this.edit_skeleton_step.find_mirror_bone(closest_bone)
-        : undefined
-      this.edit_skeleton_step.independent_bone_movement.record_drag_start(closest_bone, mirror_bone)
-    }
-
     this.is_dragging_mode_active = true
     if (this.orbit_controls !== undefined) {
+      this.orbit_was_enabled = this.orbit_controls.enabled
       this.orbit_controls.enabled = false
     }
-
-    this.move_selected_bone_to_mesh_midpoint(mouse_event)
     return true
   }
 
@@ -105,7 +105,19 @@ export class MeshDragBonePlacement {
       return
     }
 
-    this.move_selected_bone_to_mesh_midpoint(mouse_event)
+    const pointer = new THREE.Vector2(mouse_event.clientX, mouse_event.clientY)
+    if (this.drag_start !== null) {
+      if (pointer.distanceToSquared(this.drag_start) < 4) return
+      const bone = this.edit_skeleton_step.get_currently_selected_bone()
+      if (bone === null) return
+      this.drag_start = null
+      this.edit_skeleton_step.store_bone_state_for_undo()
+      if (this.edit_skeleton_step.independent_bone_movement.is_enabled()) {
+        const mirror = this.edit_skeleton_step.is_mirror_mode_enabled() ? this.edit_skeleton_step.find_mirror_bone(bone) : undefined
+        this.edit_skeleton_step.independent_bone_movement.record_drag_start(bone, mirror)
+      }
+    }
+    this.move_selected_bone_to_mesh_midpoint(pointer.add(this.grab_offset))
   }
 
   public handle_mouse_up (): boolean {
@@ -114,7 +126,7 @@ export class MeshDragBonePlacement {
     }
 
     const selected_bone = this.edit_skeleton_step.get_currently_selected_bone()
-    if (selected_bone !== null && this.edit_skeleton_step.independent_bone_movement.is_enabled()) {
+    if (this.drag_start === null && selected_bone !== null && this.edit_skeleton_step.independent_bone_movement.is_enabled()) {
       const mirror_bone = this.edit_skeleton_step.is_mirror_mode_enabled()
         ? this.edit_skeleton_step.find_mirror_bone(selected_bone)
         : undefined
@@ -122,28 +134,36 @@ export class MeshDragBonePlacement {
     }
 
     this.is_dragging_mode_active = false
+    this.drag_start = null
     if (this.orbit_controls !== undefined) {
-      this.orbit_controls.enabled = true
+      this.orbit_controls.enabled = this.orbit_was_enabled
     }
 
     return true
   }
 
-  private move_selected_bone_to_mesh_midpoint (mouse_event: MouseEvent | PointerEvent): void {
+  private move_selected_bone_to_mesh_midpoint (point: THREE.Vector2): void {
     const selected_bone = this.edit_skeleton_step.get_currently_selected_bone()
 
     if (selected_bone?.parent === null || selected_bone === null) {
       return
     }
 
-    const intersection_segment = this.get_edit_mesh_intersection_segment(mouse_event)
+    const rect = this.canvas.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    this.camera.updateWorldMatrix(true, false)
+    const raycaster = new THREE.Raycaster()
+    raycaster.setFromCamera(joint_client_to_ndc(point, rect), this.camera)
+    const intersection_segment = this.get_edit_mesh_intersection_segment(raycaster)
     let target_world_position: Vector3 | null
 
     if (intersection_segment !== null) {
       const [first_intersection, last_intersection] = intersection_segment
       target_world_position = first_intersection.clone().add(last_intersection).multiplyScalar(0.5)
     } else {
-      target_world_position = this.get_point_on_viewport_plane_from_mouse(selected_bone, mouse_event)
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+        this.camera.getWorldDirection(new THREE.Vector3()), Utility.world_position_from_object(selected_bone))
+      target_world_position = raycaster.ray.intersectPlane(plane, new THREE.Vector3())
     }
 
     if (target_world_position === null) {
@@ -168,7 +188,7 @@ export class MeshDragBonePlacement {
     }
   }
 
-  private get_edit_mesh_intersection_segment (mouse_event: MouseEvent | PointerEvent): [Vector3, Vector3] | null {
+  private get_edit_mesh_intersection_segment (forward_raycaster: THREE.Raycaster): [Vector3, Vector3] | null {
     const mesh_targets: Object3D[] = []
 
     const imported_model = this.load_model_step.model_meshes()
@@ -185,8 +205,6 @@ export class MeshDragBonePlacement {
       return null
     }
 
-    const forward_raycaster = new THREE.Raycaster()
-    forward_raycaster.setFromCamera(Utility.normalized_mouse_position(mouse_event), this.camera)
     const forward_intersections = forward_raycaster.intersectObjects(mesh_targets, true)
 
     if (forward_intersections.length === 0) {
@@ -220,19 +238,4 @@ export class MeshDragBonePlacement {
     return [first_intersection, last_intersection]
   }
 
-  private get_point_on_viewport_plane_from_mouse (selected_bone: THREE.Bone, mouse_event: MouseEvent | PointerEvent): Vector3 | null {
-    const bone_world_position = Utility.world_position_from_object(selected_bone)
-
-    const mouse_raycaster = new THREE.Raycaster()
-    mouse_raycaster.setFromCamera(Utility.normalized_mouse_position(mouse_event), this.camera)
-
-    const viewport_normal = this.camera.getWorldDirection(new THREE.Vector3()).normalize()
-    const viewport_plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
-      viewport_normal,
-      bone_world_position
-    )
-
-    const intersection_point = mouse_raycaster.ray.intersectPlane(viewport_plane, new THREE.Vector3())
-    return intersection_point === null ? null : intersection_point.clone()
-  }
 }

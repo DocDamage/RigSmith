@@ -75,7 +75,7 @@ export class StepLoadSkeleton extends EventTarget {
       }).catch((err) => {
         console.error('error loading preview skeleton: ', err)
       })
-    } else if (!ProModeManager.getInstance().is_pro()) {
+    } else if (document.body.classList.contains('mx-create-page') || !ProModeManager.getInstance().is_pro()) {
       // Standard Mixamo mode: automatically default to Human so the user only orients
       // the character and clicks Next without picking a skeleton template.
       this.select_skeleton_type_in_ui(SkeletonType.Human)
@@ -346,9 +346,10 @@ export class StepLoadSkeleton extends EventTarget {
   }
 
   private allow_proceeding_to_next_step (allow: boolean): void {
-    const btn = this.ui.dom_load_skeleton_button as HTMLButtonElement | null
-    if (!btn) return
-    btn.disabled = !allow // disable when not allowed
+    const place = this.ui.dom_load_skeleton_button as HTMLButtonElement | null
+    const prepare = document.querySelector<HTMLButtonElement>('#mx-prepare-character')
+    if (place !== null) place.disabled = !allow
+    if (prepare !== null) prepare.disabled = !allow
   }
 
   // returns a skeleton object that has been baked (applied) for scale

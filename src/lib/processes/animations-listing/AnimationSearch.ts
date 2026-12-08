@@ -11,6 +11,7 @@ export class AnimationSearch extends EventTarget {
   private all_animations: AnimationWithState[] = []
   private readonly filter_input: HTMLInputElement | null = null
   private readonly tag_filter_button: HTMLButtonElement | null = null
+  private readonly pack_filter: HTMLSelectElement | null
   private readonly animation_list_container: HTMLElement | null = null
   private filtered_animations_list: AnimationWithState[] = []
 
@@ -44,6 +45,7 @@ export class AnimationSearch extends EventTarget {
     super()
     this.filter_input = document.querySelector(`#${filter_input_id}`)
     this.tag_filter_button = document.querySelector(`#${tag_filter_button_id}`)
+    this.pack_filter = document.querySelector('#animation-pack-filter')
     this.animation_list_container = document.querySelector(`#${animation_list_container_id}`)
     this.theme_manager = theme_manager
     this.skeleton_type = skeleton_type
@@ -62,6 +64,15 @@ export class AnimationSearch extends EventTarget {
   public add_animations (animations: AnimationEntry[]): void {
     const new_animations = this.map_animations_to_state(animations)
 
+    const previous = new Map(this.all_animations.map(animation => [animation.id, animation]))
+    const imported_ids = new Set(new_animations.map(animation => animation.id))
+    this.all_animations = this.all_animations.filter(animation => !imported_ids.has(animation.id))
+    for (const animation of new_animations) {
+      const earlier = previous.get(animation.id)
+      if (earlier === undefined) continue
+      animation.isChecked = earlier.isChecked
+      animation.mirror_export_mode = earlier.mirror_export_mode
+    }
     this.all_animations.push(...new_animations)
     this.all_animations.sort((a, b) => {
       if (a.name < b.name) { return -1 }
@@ -186,6 +197,7 @@ export class AnimationSearch extends EventTarget {
 
   private setup_event_listeners (): void {
     this.setup_filter_listener()
+    this.pack_filter?.addEventListener('change', () => { this.apply_tag_filter() })
     this.setup_row_state_listeners()
     this.setup_theme_change_listener()
   }
@@ -444,7 +456,9 @@ export class AnimationSearch extends EventTarget {
   }
 
   private get_matching_animations (filter_text: string): AnimationWithState[] {
+    const selected_pack = this.pack_filter?.value ?? ''
     return this.all_animations.filter(animation => {
+      if (selected_pack !== '' && animation.metadata.pack !== selected_pack) return false
       // animations only need one of the checked tags to show up
       if (this.selected_tags.size > 0 && !animation.metadata.tags.some(tag => this.selected_tags.has(tag.toLowerCase()))) {
         return false
@@ -455,6 +469,7 @@ export class AnimationSearch extends EventTarget {
       // we need to support both for searching to get a consistent match. Tags like 'combat' match too
       const search_text = filter_text.toLowerCase().trim()
       const matches_search = animation.name.toLowerCase().replace(/_/g, ' ').includes(search_text) ||
+        animation.metadata.pack?.toLowerCase().includes(search_text) === true ||
         animation.metadata.tags.some(tag => tag.toLowerCase().includes(search_text))
 
       if (this.show_selected_only) {
@@ -472,6 +487,7 @@ export class AnimationSearch extends EventTarget {
     if (this.animation_list_container === null) {
       return
     }
+    this.update_pack_filter()
 
     this.preview_videos.disconnect()
     this.row_elements.clear()
@@ -511,23 +527,24 @@ export class AnimationSearch extends EventTarget {
           ? '<span class="anim-custom-badge" title="Custom animation" aria-label="Custom animation">C</span>'
           : ''
 
+      const name = this.escape_html(this.animation_name_clean(animation_clip.name))
       const delete_saved_button_html = is_saved_native
-        ? `<button type="button" class="anim-delete-saved-btn" data-action="delete-saved-animation" data-animation-id="${animation_clip.id}" data-animation-name="${this.animation_name_clean(animation_clip.name)}" title="Remove saved native animation" aria-label="Remove ${this.animation_name_clean(animation_clip.name)}">&times;</button>`
+        ? `<button type="button" class="anim-delete-saved-btn" data-action="delete-saved-animation" data-animation-id="${animation_clip.id}" data-animation-name="${name}" title="Remove saved native animation" aria-label="Remove ${name}">&times;</button>`
         : ''
 
       const mirror_export_mode = animation_clip.mirror_export_mode ?? 'none'
       const mirror_toggle_label = this.get_mirror_toggle_label(mirror_export_mode)
       return `
         <div class="${is_custom_animation ? 'anim-custom-item' : 'anim-item'}" data-animation-id="${animation_clip.id}" data-selected="${was_checked ? 'true' : 'false'}" data-mirror-mode="${mirror_export_mode}">
-          <button class="secondary-button play anim-play-button" data-action="play-animation" data-animation-id="${animation_clip.id}" aria-label="Play ${this.animation_name_clean(animation_clip.name)}">
+          <button class="secondary-button play anim-play-button" data-action="play-animation" data-animation-id="${animation_clip.id}" aria-label="Play ${name}">
             ${custom_animation_badge_html}
             <div class="anim-preview-placeholder"${preview_data_src_attribute}>${saved_thumb_img}</div>
           </button>
           ${delete_saved_button_html}
 
           <label class="styled-checkbox anim-row-checkbox">
-            <input type="checkbox" name="${animation_clip.name}" value="${animation_clip.id}" ${checked_attribute}>
-            <span class="anim-preview-label" title="${this.animation_name_clean(animation_clip.name)}">${this.animation_name_clean(animation_clip.name)}</span>
+            <input type="checkbox" name="${this.escape_html(animation_clip.name)}" value="${animation_clip.id}" ${checked_attribute}>
+            <span class="anim-preview-label" title="${name}">${name}</span>
           </label>
 
           <button
@@ -572,6 +589,26 @@ export class AnimationSearch extends EventTarget {
 
   public animation_name_clean (input: string): string {
     return input.replace(/_/g, ' ')
+  }
+
+  private escape_html (input: string): string {
+    return input.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  }
+
+  private update_pack_filter (): void {
+    if (this.pack_filter === null) return
+    const counts = new Map<string, number>()
+    for (const animation of this.all_animations) {
+      const pack = animation.metadata.pack
+      if (pack !== undefined) counts.set(pack, (counts.get(pack) ?? 0) + 1)
+    }
+    const selected = this.pack_filter.value
+    this.pack_filter.replaceChildren(new Option('All packs', ''))
+    for (const [pack, count] of Array.from(counts).sort(([a], [b]) => a.localeCompare(b))) {
+      this.pack_filter.add(new Option(`${pack} (${count})`, pack))
+    }
+    this.pack_filter.value = counts.has(selected) ? selected : ''
+    this.pack_filter.hidden = counts.size === 0
   }
 
   /**

@@ -4,6 +4,7 @@ import { ProcessStep } from './enums/ProcessStep.ts'
 import { SkeletonType } from './enums/SkeletonType.ts'
 import { ModelPreviewDisplay } from './enums/ModelPreviewDisplay.ts'
 import { ProModeManager } from './ProModeManager.ts'
+import { RigConfig } from './RigConfig.ts'
 import { ModalDialog } from './ModalDialog.ts'
 import { ModelCleanupUtility } from './processes/load-model/ModelCleanupUtility.ts'
 import { type SkinWeightResult } from './solvers/SkinWeightJob.ts'
@@ -27,15 +28,16 @@ export class RiggingWorkflow {
 
   // skin weights are solved in a worker; only the newest request may apply its result
   private skinning_request_id = 0
-  private readonly skinning_busy_indicator = new BusyIndicator('Calculating skin weights…', [
-    // Studio: picking another character mid-skin would race the result that is about to land
-    '#mx-left-panel', '#mx-nav-upload-btn', '#mx-upload-character-btn'
-  ])
+  private readonly skinning_busy_indicator: BusyIndicator
 
   constructor (
     private readonly engine: Mesh2MotionEngine,
     private readonly dispose_skeleton_helper: () => void
-  ) {}
+  ) {
+    this.skinning_busy_indicator = new BusyIndicator('Calculating skin weights…', [
+      '#mx-left-panel', '#mx-nav-upload-btn', '#mx-upload-character-btn'
+    ], engine.mixamo_marker_overlay !== null ? () => { this.return_from_skinning() } : undefined)
+  }
 
   public change (process_step: ProcessStep): ProcessStep {
     const previous_step = this.process_step
@@ -117,8 +119,13 @@ export class RiggingWorkflow {
             this.engine.edit_skeleton_step.skeleton()
           )
         } else if (this.engine.is_mixamo_marker_mode_active()) {
-          // Re-apply existing markers when reloading human LOD
-          this.engine.mixamo_marker_overlay.apply_to_skeleton(this.engine.edit_skeleton_step.skeleton())
+          const skeleton = this.engine.edit_skeleton_step.skeleton()
+          if (previous_step === ProcessStep.LoadSkeleton || previous_step === ProcessStep.EditSkeleton) {
+            // A new human template or finger configuration needs the existing marker placements.
+            this.engine.mixamo_marker_overlay.apply_to_skeleton(skeleton)
+          } else {
+            this.engine.mixamo_marker_overlay.sync_from_skeleton(skeleton)
+          }
         }
       }
 
@@ -175,7 +182,8 @@ export class RiggingWorkflow {
       // Show/hide A-Pose correction options based on skeleton type
       this.engine.update_a_pose_options_visibility()
 
-      this.engine.animations_listing_step.load_and_apply_default_animation_to_skinned_mesh(this.engine.weight_skin_step.final_skinned_meshes())
+      this.engine.animations_listing_step.load_and_apply_default_animation_to_skinned_mesh(this.engine.weight_skin_step.final_skinned_meshes(), true)
+      if (this.engine.mixamo_marker_overlay !== null) void this.review_prepared_character(active_skeleton_type)
 
       if (this.engine.skeleton_helper !== undefined) {
         this.engine.skeleton_helper.hide() // hide skeleton helper in animations listing step
@@ -187,6 +195,68 @@ export class RiggingWorkflow {
     }))
 
     return this.process_step
+  }
+
+  public prepare_character (): void {
+    if (this.process_step !== ProcessStep.LoadSkeleton) return
+    const status = document.querySelector('#mx-prepare-status')
+    if (this.engine.load_skeleton_step.skeleton_type() !== SkeletonType.Human) {
+      if (status !== null) status.textContent = 'This template needs manual joint placement. Choose Place Joints to review the rig.'
+      return
+    }
+    const proceed = this.engine.ui.dom_load_skeleton_button as HTMLButtonElement | null
+    if (proceed?.disabled !== false) {
+      if (status !== null) status.textContent = 'Wait for the skeleton template to finish loading.'
+      return
+    }
+    this.engine.editor_history.align_model_to_floor()
+    if (status !== null) status.textContent = 'Preparing joint suggestions…'
+    proceed.click()
+  }
+
+  private async review_prepared_character (type: SkeletonType): Promise<void> {
+    const result = document.querySelector('#mx-setup-result')
+    const issues = document.querySelector<HTMLElement>('#mx-setup-issues')
+    const motions = document.querySelector<HTMLSelectElement>('#mx-reference-motion')
+    const meshes = this.engine.weight_skin_step.final_skinned_meshes()
+    const skeleton = this.engine.weight_skin_step.skeleton()
+    if (result === null || issues === null || motions === null || skeleton === undefined) return
+    result.textContent = 'Checking the rig…'
+    issues.hidden = true
+    issues.replaceChildren()
+
+    const candidates = RigConfig.animations_for(type)
+    const choices = [
+      ...['idle', 'walk', 'run', 'jump', 'fly'].flatMap((word) =>
+        candidates.find((clip) => clip.name.toLowerCase().startsWith(word)) ?? []),
+      ...candidates
+    ]
+    const references = [...new Map(choices.map((clip) => [clip.file, clip])).values()].slice(0, 4)
+    motions.replaceChildren(new Option('Choose a preview motion', ''), ...references.map((clip) => new Option(clip.name, clip.file)))
+    motions.closest('label')!.hidden = references.length === 0
+    motions.onchange = () => {
+      if (motions.value !== '') this.engine.animations_listing_step.play_animation(motions.value)
+    }
+
+    try {
+      const [{ AssetValidator }, { RigIdentityRegistry }] = await Promise.all([
+        import('./asset-validation/AssetValidator.ts'), import('./rigging/RigIdentityRegistry.ts')
+      ])
+      if (this.process_step !== ProcessStep.AnimationsListing || this.engine.weight_skin_step.skeleton() !== skeleton) return
+      const report = AssetValidator.run_preflight_check({
+        skinnedMeshes: meshes, skeleton, registry: new RigIdentityRegistry(), clips: []
+      })
+      const problems = report.issues.filter((entry) => entry.severity !== 'info')
+      for (const problem of problems) {
+        const item = document.createElement('li')
+        item.textContent = problem.message
+        issues.append(item)
+      }
+      issues.hidden = problems.length === 0
+      result.textContent = problems.length === 0 ? 'Ready for motion review' : 'Rig needs review'
+    } catch {
+      result.textContent = 'Review the rig in the viewport'
+    }
   }
 
 
@@ -230,7 +300,7 @@ export class RiggingWorkflow {
     }
 
     this.engine.update_a_pose_options_visibility()
-    this.engine.animations_listing_step.load_and_apply_default_animation_to_skinned_mesh(skinned_meshes)
+    this.engine.animations_listing_step.load_and_apply_default_animation_to_skinned_mesh(skinned_meshes, true)
   }
 
   private sync_autorig_stepper (process_step: ProcessStep): void {
@@ -251,6 +321,8 @@ export class RiggingWorkflow {
         const dot_index = dot_step !== undefined ? order.indexOf(dot_step) : -1
         dot.classList.toggle('is-active', dot_step === normalized)
         dot.classList.toggle('is-complete', active_index !== -1 && dot_index !== -1 && dot_index < active_index)
+        if (dot_step === normalized) dot.setAttribute('aria-current', 'step')
+        else dot.removeAttribute('aria-current')
       })
     }
 
@@ -340,6 +412,17 @@ export class RiggingWorkflow {
     this.skinning_busy_indicator.set_visible(false)
   }
 
+  private return_from_skinning (): void {
+    this.cancel_pending_skinning()
+    if (this.engine.mixamo_marker_overlay !== null &&
+      (this.process_step === ProcessStep.BindPose || this.process_step === ProcessStep.WeightPainting)) {
+      this.change(ProcessStep.EditSkeleton)
+      const next = this.engine.is_mixamo_marker_mode_active() ? document.querySelector<HTMLElement>('#mx-marker-next')
+        : this.engine.ui.dom_bind_pose_button
+      next?.focus()
+    }
+  }
+
   /**
    * Computes skin weights for every loaded mesh in a Web Worker, then builds the skinned
    * meshes. Only the newest request applies its result: resolves false for one that was
@@ -353,7 +436,7 @@ export class RiggingWorkflow {
     const geometries = this.engine.load_model_step.models_geometry_list()
     const job = this.engine.weight_skin_step.build_weight_job(geometries)
     if (job === null || geometries.length === 0) {
-      this.cancel_pending_skinning()
+      this.return_from_skinning()
       console.warn('Skinning skipped: no armature or no mesh geometry to weight.')
       return false
     }
@@ -364,7 +447,7 @@ export class RiggingWorkflow {
       results = await this.engine.weight_skin_step.compute_weights(job)
     } catch (error) {
       if (error instanceof SkinWeightJobSuperseded || request_id !== this.skinning_request_id) return false
-      this.skinning_busy_indicator.set_visible(false)
+      this.return_from_skinning()
       console.error('Calculating skin weights failed', error)
       new ModalDialog('Skinning failed', 'Calculating skin weights failed. Try adjusting the skeleton and continue again.').show()
       return false

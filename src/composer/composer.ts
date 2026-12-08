@@ -161,6 +161,7 @@ class ComposerModule {
     this.skinned_meshes.forEach((mesh) => { Utility.remove_object_with_children(mesh) })
     this.skinned_meshes = skinned_meshes
     this.mesh2motion_engine.get_scene().add(...skinned_meshes)
+    this.animation_library.set_humanoid_target(skinned_meshes[0])
     this.preview.set_skinned_meshes(skinned_meshes)
 
     this.rebuild_skeleton_helper(skeleton)

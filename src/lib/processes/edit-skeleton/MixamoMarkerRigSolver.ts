@@ -1,4 +1,4 @@
-import { Box3, Quaternion, Vector3, type Bone, type Skeleton } from 'three'
+import { Box3, MathUtils, type Mesh, type Object3D, Quaternion, Vector3, type Bone, type Skeleton } from 'three'
 
 export interface MixamoMarkers {
   chin: Vector3
@@ -9,14 +9,25 @@ export interface MixamoMarkers {
   elbow_r: Vector3
   knee_l: Vector3
   knee_r: Vector3
+  ankle_l: Vector3
+  ankle_r: Vector3
 }
 
 /**
- * Maps Mixamo's 5 anatomical landmarks (Chin, Wrists, Elbows, Knees, Groin)
- * onto Mesh2Motion's Human skeleton hierarchy, positioning every bone in
- * world space and aligning bone rotations to match the character's pose.
+ * Fits Mesh2Motion's Human skeleton to the placed landmarks in world space
+ * and aligns bone rotations to match the character's pose.
  */
 export class MixamoMarkerRigSolver {
+  /** Recover the landmarks from the fitted joints when returning from the 3D editor. */
+  public static landmarks_from_torso (neck: Vector3, pelvis: Vector3, bounds: Box3): Pick<MixamoMarkers, 'chin' | 'groin'> {
+    const height = Math.max(bounds.max.y - bounds.min.y, 0.25)
+    const torso = Math.max((neck.y - pelvis.y) / 0.85, height * 0.18)
+    return {
+      chin: new Vector3(neck.x, neck.y + torso * 0.03, 2 * neck.z - pelvis.z),
+      groin: new Vector3(pelvis.x, pelvis.y - torso * 0.12, pelvis.z)
+    }
+  }
+
   /**
    * Computes sensible initial marker positions in world space from the
    * character mesh's bounding box (assumed upright on Y, facing +Z).
@@ -31,6 +42,7 @@ export class MixamoMarkerRigSolver {
     const arm_half_span = Math.max(w * 0.41, h * 0.34)
     const elbow_half_span = Math.max(w * 0.26, h * 0.20)
     const knee_x = Math.max(w * 0.085, h * 0.065)
+    const ankle_y = min_y + h * 0.045
 
     return {
       chin: new Vector3(center.x, min_y + h * 0.83, center.z + size.z * 0.06),
@@ -40,7 +52,41 @@ export class MixamoMarkerRigSolver {
       elbow_l: new Vector3(center.x + elbow_half_span, min_y + h * 0.78, center.z - size.z * 0.02),
       elbow_r: new Vector3(center.x - elbow_half_span, min_y + h * 0.78, center.z - size.z * 0.02),
       knee_l: new Vector3(center.x + knee_x, min_y + h * 0.27, center.z + size.z * 0.03),
-      knee_r: new Vector3(center.x - knee_x, min_y + h * 0.27, center.z + size.z * 0.03)
+      knee_r: new Vector3(center.x - knee_x, min_y + h * 0.27, center.z + size.z * 0.03),
+      ankle_l: new Vector3(center.x + knee_x, ankle_y, center.z),
+      ankle_r: new Vector3(center.x - knee_x, ankle_y, center.z)
+    }
+  }
+
+  /** Snap automatic arm seeds to the centers of the mesh cross-sections they lie on. */
+  public static refine_default_arm_markers (root: Object3D, bounds: Box3, markers: MixamoMarkers): void {
+    const height = bounds.max.y - bounds.min.y
+    if (height <= 0 || bounds.max.x - bounds.min.x < height * 0.72) return
+    const samples = [markers.wrist_l, markers.wrist_r, markers.elbow_l, markers.elbow_r]
+      .map(marker => ({ marker, y: [] as number[], z: [] as number[] }))
+    const position = new Vector3()
+    root.traverse(node => {
+      if (!(node as Mesh).isMesh) return
+      const positions = (node as Mesh).geometry.getAttribute('position')
+      if (positions === undefined) return
+      for (let i = 0; i < positions.count; i++) {
+        position.fromBufferAttribute(positions, i).applyMatrix4(node.matrixWorld)
+        for (const { marker, y, z } of samples) {
+          if (Math.abs(marker.x - position.x) > height * 0.012 ||
+              Math.abs(marker.y - position.y) > height * 0.12) continue
+          y.push(position.y)
+          z.push(position.z)
+        }
+      }
+    })
+    for (const { marker, y, z } of samples) {
+      if (y.length < 12) continue
+      const low = Math.floor(y.length * 0.15)
+      const high = y.length - low - 1
+      y.sort((a, b) => a - b)
+      z.sort((a, b) => a - b)
+      marker.y = (y[low] + y[high]) * 0.5
+      marker.z = (z[low] + z[high]) * 0.5
     }
   }
 
@@ -266,14 +312,13 @@ export class MixamoMarkerRigSolver {
     apply_arm('r', markers.elbow_r, markers.wrist_r)
 
     // Legs
-    const rest_pelvis = rest_world_pos.get('pelvis')
     const rest_foot_z = rest_world_pos.get('foot_l')?.z ?? 0
     const rest_ball_z = rest_world_pos.get('ball_l')?.z ?? 0.14
     const rest_ball_leaf_z = rest_world_pos.get('ball_leaf_l')?.z ?? 0.22
     const rest_height = Math.max((rest_world_pos.get('head_leaf')?.y ?? 1.7) - (rest_world_pos.get('ball_l')?.y ?? 0), 0.2)
     const foot_len_scale = char_height / rest_height
 
-    const apply_leg = (side: 'l' | 'r', knee: Vector3): void => {
+    const apply_leg = (side: 'l' | 'r', knee: Vector3, ankle: Vector3): void => {
       const sign = side === 'l' ? 1 : -1
       const hip_offset_x = Math.max(Math.abs(knee.x - pelvis_pos.x) * 0.88, char_height * 0.045)
       const thigh_pos = new Vector3(
@@ -281,25 +326,22 @@ export class MixamoMarkerRigSolver {
         pelvis_pos.y - torso_height * 0.04,
         pelvis_pos.z
       )
-      const ankle_y = mesh_bounds.min.y + char_height * 0.045
-      const ball_y = mesh_bounds.min.y + char_height * 0.01
-      const foot_z_offset = (rest_pelvis !== undefined ? rest_foot_z - rest_pelvis.z : -0.02) * foot_len_scale
+      const ball_y = ankle.y - char_height * 0.035
       const ball_z_offset = (rest_ball_z - rest_foot_z) * foot_len_scale
       const leaf_z_offset = (rest_ball_leaf_z - rest_ball_z) * foot_len_scale
 
-      const foot_pos = new Vector3(knee.x, ankle_y, knee.z + foot_z_offset * 0.5)
-      const ball_pos = new Vector3(knee.x, ball_y, foot_pos.z + Math.max(ball_z_offset, char_height * 0.06))
-      const ball_leaf_pos = new Vector3(knee.x, ball_y, ball_pos.z + Math.max(leaf_z_offset, char_height * 0.04))
+      const ball_pos = new Vector3(ankle.x, ball_y, ankle.z + Math.max(ball_z_offset, char_height * 0.06))
+      const ball_leaf_pos = new Vector3(ankle.x, ball_y, ball_pos.z + Math.max(leaf_z_offset, char_height * 0.04))
 
       targets.set(`thigh_${side}`, thigh_pos)
       targets.set(`calf_${side}`, knee.clone())
-      targets.set(`foot_${side}`, foot_pos)
+      targets.set(`foot_${side}`, ankle.clone())
       targets.set(`ball_${side}`, ball_pos)
       targets.set(`ball_leaf_${side}`, ball_leaf_pos)
     }
 
-    apply_leg('l', markers.knee_l)
-    apply_leg('r', markers.knee_r)
+    apply_leg('l', markers.knee_l, markers.ankle_l)
+    apply_leg('r', markers.knee_r, markers.ankle_r)
 
     return targets
   }
@@ -328,7 +370,7 @@ export class MixamoMarkerRigSolver {
     const elbow = side === 'l' ? markers.elbow_l : markers.elbow_r
     const new_forearm_len = Math.max(wrist.distanceTo(elbow), 0.03)
     const char_height = Math.max(mesh_bounds.max.y - mesh_bounds.min.y, 0.25)
-    const hand_scale = Math.min(Math.max(new_forearm_len / rest_forearm_len, char_height * 0.15), char_height * 2.5)
+    let hand_scale = MathUtils.clamp(new_forearm_len / rest_forearm_len, char_height * 0.15, char_height * 2.5)
 
     // Orient hand to align its local child finger axis with the forearm direction
     const rest_dir = rest_hand.clone().sub(rest_lowerarm).normalize()
@@ -342,6 +384,19 @@ export class MixamoMarkerRigSolver {
         finger_bones.push(obj as Bone)
       }
     })
+
+    const horizontal = Math.abs(new_dir.x)
+    if (horizontal > 0.8) {
+      const tip_x = side === 'l' ? mesh_bounds.max.x : mesh_bounds.min.x
+      const reach = (tip_x - wrist.x) / new_dir.x
+      const template_reach = Math.max(0, ...finger_bones.map(bone => {
+        const rest = rest_world_pos.get(bone.name)
+        return rest?.clone().sub(rest_hand).dot(rest_dir) ?? 0
+      }))
+      if (template_reach > 1e-4 && reach > 0) {
+        hand_scale = MathUtils.clamp(reach / template_reach, hand_scale * 0.65, hand_scale * 1.3)
+      }
+    }
 
     // Compute world target for each finger bone, then apply top-down
     const finger_targets = new Map<string, Vector3>()

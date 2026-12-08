@@ -33,12 +33,13 @@
           <img class="mx-brand-mark ignore-filters" src="./images/rigsmith-icon.png" width="28" height="28" alt="" />
           <span class="mx-brand-text">Rig<span>Smith</span></span>
         </a>
+        <a class="mx-nav-tab" href="/quick-start.html">Quick Start</a>
         <a class="mx-nav-tab" href="/?tab=characters">Characters</a>
         <a class="mx-nav-tab" href="/?tab=animations">Animations</a>
         <span class="mx-nav-divider" aria-hidden="true"></span>
         <span class="mx-nav-tab active-nav-item">Auto-Rigger</span>
-        <a class="mx-nav-tab mx-pro-only" href="/retarget/index.html">Retarget</a>
-        <a class="mx-nav-tab mx-pro-only" href="/composer/index.html">Remix</a>
+        <a class="mx-nav-tab" href="/retarget/index.html">Retarget</a>
+        <a class="mx-nav-tab" href="/composer/index.html">Remix</a>
       </div>
 
       <div class="mx-nav-right">
@@ -77,13 +78,13 @@
           <!-- <p class="step-instructions">Supports GLB, GLTF, FBX</p> -->
 
           <!-- drop area for the model file. clicking anywhere in it also opens the file picker -->
-          <label id="model-drop-zone" for="model-upload">
+          <label id="model-drop-zone" for="model-upload" role="button" tabindex="0" aria-label="Browse for a character model">
             <img src="images/icons/upload.svg" alt="" width="28" height="28" />
             <span class="model-drop-zone-subtext">Drop your 3D model here<br/> or click to browse</span>
             <span class="model-drop-zone-subtext">
               GLB, FBX, or ZIP
               <img
-                data-tippy-content="GLB and FBX preferred. ZIP is for GLTF+BIN and textures separately. DAE+textures is also supported in ZIP format."
+                data-tippy-content="Upload a GLB or FBX, or a ZIP with an OBJ, FBX, glTF, or Collada model and its textures."
                 src="images/icons/help.svg" alt="Help" width="16" height="16" />
             </span>
           </label>
@@ -235,17 +236,27 @@
             </div>
           </div>
 
+          <p id="mx-prepare-status" class="mx-standard-only mx-step-hint" role="status">
+            For upright humanoids, RigSmith can line up the model and suggest joint positions.
+          </p>
+          <div class="mx-standard-only" style="display: flex; gap: 0.5rem;">
+            <button type="button" id="mx-prepare-character">Prepare Character</button>
+          </div>
           <div style="display: flex; gap: 0.5rem;">
             <button class="no-style-button" id="action_back_to_load_model">&#x2039; Back</button>
-            <button id="load-skeleton-button">Next &nbsp;&#x203a;</button>
+            <button id="load-skeleton-button">Place Joints &nbsp;&#x203a;</button>
           </div>
         </div>
 
         <span id="skeleton-step-actions">
+          <label class="mx-joint-magnifier-control">
+            <input type="checkbox" id="mx-joint-magnifier-toggle" checked />
+            Joint magnifier (3×)
+          </label>
           <!-- Standard Mixamo Marker Placement UI -->
           <div id="mx-marker-panel" class="mx-standard-only mx-marker-panel">
             <p class="mx-step-hint">
-              Drag each colored marker onto the matching joint on your character.
+              Drag the points onto the joints. For fine adjustments, focus a point and use the arrow keys.
             </p>
 
             <div class="mx-marker-legend">
@@ -254,6 +265,7 @@
               <div class="mx-marker-legend-item"><span class="mx-legend-dot" style="--dot-color: #eab308"></span>Elbows</div>
               <div class="mx-marker-legend-item"><span class="mx-legend-dot" style="--dot-color: #a855f7"></span>Knees</div>
               <div class="mx-marker-legend-item"><span class="mx-legend-dot" style="--dot-color: #e85a34"></span>Groin</div>
+              <div class="mx-marker-legend-item"><span class="mx-legend-dot" style="--dot-color: #22d3ee"></span>Ankles</div>
             </div>
 
             <div class="styled-checkbox">
@@ -287,7 +299,7 @@
 
             <div style="display: flex; gap: 0.5rem; margin-top: 0.25rem;">
               <button type="button" class="no-style-button" id="mx-marker-back">&#x2039; Back</button>
-              <button type="button" id="mx-marker-next">Next &nbsp;&#x203a;</button>
+              <button type="button" id="mx-marker-next">Bind and Preview &nbsp;&#x203a;</button>
             </div>
           </div>
 
@@ -583,10 +595,12 @@
         <span id="skinned-step-animation-export-options">
           <!-- Standard Mixamo Auto-Rig Complete Review Card -->
           <div id="mx-autorig-review-panel" class="mx-standard-only mx-autorig-review-panel">
-            <h3>Auto-Rig Complete</h3>
+            <h3 id="mx-setup-result" role="status">Checking the rig…</h3>
             <p class="mx-step-hint">
-              Your character is rigged and animated in the viewport. Click <strong>Finish</strong> to browse and download all animations in the Studio.
+              Check how your character bends at the shoulders, hips and knees. Adjust the joints if needed, then open Studio to add or export animations.
             </p>
+            <ul id="mx-setup-issues" hidden></ul>
+            <label id="mx-reference-pose" hidden>Preview motion <select id="mx-reference-motion"></select></label>
 
             <div class="mx-step-pro-bar">
               <label class="mx-step-pro-switch" title="Show full RigSmith animation library, arm extension, and direct multi-clip export here">

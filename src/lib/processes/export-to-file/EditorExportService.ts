@@ -1,4 +1,5 @@
-import { type AnimationClip, type Object3D, Scene, type SkinnedMesh } from 'three'
+import { type AnimationClip, type Scene, type SkinnedMesh } from 'three'
+import { RetargetUtils } from '../../../retarget/RetargetUtils.ts'
 import { type RiggedCharacterHandoff, RiggedCharacterStore } from '../../RiggedCharacterStore.ts'
 import { type DownloadSettings, ExportFormat } from './DownloadSettings.ts'
 import { ExportAnimationCleanupService } from './ExportAnimationCleanupService.ts'
@@ -19,9 +20,11 @@ export class EditorExportService {
       format === 'fbx' ? ExportFormat.FBX : ExportFormat.GLB, this.settings.fbx_export_preset())
   }
 
-  public async build_character_glb_bytes (animations: AnimationClip[], meshes: SkinnedMesh[]): Promise<Uint8Array | null> {
+  public async build_character_glb_bytes (
+    animations: AnimationClip[], meshes: SkinnedMesh[], preserveKeys = false
+  ): Promise<Uint8Array | null> {
     if (meshes.length === 0) return null
-    const { scene, clips } = this.prepare_character(meshes, animations)
+    const { scene, clips } = this.prepare_character(meshes, animations, preserveKeys)
     return new Uint8Array(await this.serialize_glb(scene, clips))
   }
 
@@ -29,35 +32,19 @@ export class EditorExportService {
     meshes: SkinnedMesh[],
     character: Omit<RiggedCharacterHandoff, 'created_at' | 'glb_buffer'>
   ): Promise<void> {
-    for (const mesh of meshes) {
-      mesh.skeleton.pose()
-      mesh.updateMatrixWorld(true)
-    }
-
-    const scene = new Scene()
-    const original_parents = new Map<Object3D, Object3D | null>()
-    const objects = ExportHierarchyService.collect_objects_to_export(meshes, false)
-    for (const object of objects) {
-      original_parents.set(object, object.parent)
-      scene.add(object)
-    }
-
-    let glb_buffer: ArrayBuffer
-    try {
-      glb_buffer = await this.serialize_glb(scene)
-    } finally {
-      for (const [object, parent] of original_parents) {
-        if (parent === null) scene.remove(object)
-        else parent.add(object)
-      }
-    }
+    // The preview mixer keeps running while the exporter loads and serializes the GLB.
+    const scene = ExportHierarchyService.clone_character_scene(meshes)
+    RetargetUtils.reset_skinned_mesh_to_rest_pose(scene)
+    const glb_buffer = await this.serialize_glb(scene)
     await RiggedCharacterStore.save_handoff_and_library({ ...character, glb_buffer })
   }
 
-  private prepare_character (meshes: SkinnedMesh[], animations: AnimationClip[]): { scene: Scene, clips: AnimationClip[] } {
+  private prepare_character (
+    meshes: SkinnedMesh[], animations: AnimationClip[], preserveKeys = false
+  ): { scene: Scene, clips: AnimationClip[] } {
     const scene = ExportHierarchyService.clone_character_scene(meshes)
     const clips = animations.map((clip) => clip.clone())
-    ExportAnimationCleanupService.clean_clips_for_export(clips, scene.children, {
+    ExportAnimationCleanupService.clean_clips_for_export(clips, scene.children, preserveKeys ? undefined : {
       fps: this.settings.export_fps(),
       keyframe_reduction: this.settings.keyframe_reduction()
     })

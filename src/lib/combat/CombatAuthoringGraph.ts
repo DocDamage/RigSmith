@@ -318,6 +318,18 @@ export class CombatAuthoringGraph {
     return true
   }
 
+  public configure_attack_window (nodeId: string, clipId: string, duration: number, start: number, end: number): boolean {
+    const node = this.doc.nodes.find((entry) => entry.nodeId === nodeId)
+    if (node === undefined || ![duration, start, end].every(Number.isFinite) || start < 0 || end <= start || end > duration) return false
+    this.push_undo()
+    node.clipId = clipId
+    node.totalDuration = duration
+    node.startupDuration = start
+    node.activeStart = start
+    node.activeEnd = end
+    return true
+  }
+
   public connect_nodes (
     fromNodeId: string,
     toNodeId: string,
@@ -403,12 +415,13 @@ export class CombatAuthoringGraph {
         reactionClipId: existing?.reactionClipId,
         activeTraceWindows: [
           {
-            windowId: `win_${n.actionId}`,
+            windowId: existing?.activeTraceWindows[0]?.windowId ?? `win_${n.actionId}`,
             startTime: n.activeStart,
             endTime: n.activeEnd,
             traceId: n.traceId || (baseProfile.traces[0]?.traceId ?? 'tr_main_weapon'),
-            strikeGroupId: `sg_${n.actionId}`
-          }
+            strikeGroupId: existing?.activeTraceWindows[0]?.strikeGroupId ?? `sg_${n.actionId}`
+          },
+          ...(existing?.activeTraceWindows.slice(1) ?? [])
         ],
         transitionWindows,
         blockWindow: existing?.blockWindow,

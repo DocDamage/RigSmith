@@ -72,8 +72,14 @@ export class IdentityReviewPanel {
           return
         }
         this.session.sync_editor()
-        if (this.session.editor.registry.get_pending_reviews().length === 0) this.session.lastLog = this.verify_reconciled_references()
-        this.session.render()
+        if (this.session.editor.registry.get_pending_reviews().length === 0) {
+          const report = this.verify_reconciled_references()
+          this.session.log(report.message, report.dangling ? 'warning' : 'completed', report.dangling ? 'review-rig' : undefined)
+        } else {
+          this.session.render()
+        }
+        const next = body.querySelector('select') ?? document.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+        next?.focus()
       })
       row.append(label, apply, status)
       section.append(row, note)
@@ -162,17 +168,20 @@ export class IdentityReviewPanel {
    * Re-checks every persistent bone reference of the active rig against its reconciled identities,
    * so a saved identity left unclaimed by the review is reported instead of silently dangling.
    */
-  private verify_reconciled_references (): string {
+  private verify_reconciled_references (): { message: string, dangling: boolean } {
     const rigId = this.session.editor.registry.get_rig_id()
     const checked = collect_bone_references(this.session.project).filter((ref) => ref.rigId === rigId && ref.bookkeeping !== true)
     const dangling = find_dangling_bone_references(this.session.project, rigId)
     if (dangling.length === 0) {
-      return `Bone identities reconciled for ${this.session.editor.label || rigId}. Re-verified ${checked.length} bone reference(s): all resolve.`
+      return {
+        message: `Bone identities reconciled for ${this.session.editor.label || rigId}. Re-verified ${checked.length} bone reference(s): all resolve.`,
+        dangling: false
+      }
     }
     const message = `Bone identities reconciled for ${this.session.editor.label || rigId}, but ${dangling.length} bone reference(s) ` +
       `no longer resolve: ${dangling.slice(0, 4).map((ref) => `${ref.label} → ${ref.boneId}`).join('; ')}` +
-      `${dangling.length > 4 ? '; …' : ''}. See the Rig & AI tab.`
+      `${dangling.length > 4 ? '; …' : ''}. Review the affected joints in Rig & Creatures.`
     console.warn(message)
-    return message
+    return { message, dangling: true }
   }
 }

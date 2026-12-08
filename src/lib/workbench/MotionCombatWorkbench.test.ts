@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AnimationClip,
   Bone,
@@ -18,6 +18,8 @@ import { PortablePlayerPackager } from '../project/PortablePlayerPackager.ts'
 import { MotionCombatWorkbench } from './MotionCombatWorkbench.ts'
 import { ExportHierarchyService } from '../processes/export-to-file/ExportHierarchyService.ts'
 import { type MotionProject } from '../project/ProjectSchema.ts'
+
+beforeEach(() => { localStorage.removeItem('rigsmith-workbench-preferences') })
 
 function create_workbench_fixture () {
   const scene = new Scene()
@@ -329,7 +331,16 @@ describe('MotionCombatWorkbench integration fixes', () => {
     expect(fallbackBtn).not.toBeNull()
     fallbackBtn?.click()
     await new Promise((r) => setTimeout(r, 20))
+    expect(wb.get_project().contactTracks).toHaveLength(0)
+    const limb = document.querySelector<HTMLInputElement>('#wb-panel-contacts [data-proposal-item]')!
+    if (!limb.checked) limb.click()
+    document.querySelector<HTMLButtonElement>('#wb-foot-review-preview')?.click()
+    expect(wb.get_project().contactTracks).toHaveLength(0)
+    document.querySelector<HTMLButtonElement>('#wb-foot-review-apply')?.click()
     expect(wb.get_project().contactTracks.length).toBeGreaterThan(0)
+    expect(wb.get_active_history()?.undo()).toBe(true)
+    expect(wb.get_project().contactTracks).toHaveLength(0)
+    expect(wb.get_active_history()?.redo()).toBe(true)
 
     document.querySelector<HTMLButtonElement>('#wb-bake-clip')?.click()
     expect(wb.get_project().bakes).toHaveLength(1)
@@ -393,7 +404,7 @@ describe('MotionCombatWorkbench integration fixes', () => {
     document.querySelector<HTMLButtonElement>('#wb-bake-stack')?.click()
     expect(wb.get_project().animationStacks?.length).toBe(1)
     document.querySelector<HTMLButtonElement>('#wb-repair-analyze')?.click()
-    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Quality Score=')
+    expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Review the suggested changes')
     document.querySelector<HTMLButtonElement>('#wb-mm-build')?.click()
     document.querySelector<HTMLButtonElement>('#wb-mm-query')?.click()
     expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('Best Match:')
@@ -419,6 +430,9 @@ describe('MotionCombatWorkbench integration fixes', () => {
 
     // #10: Universal Export Inspection + Validated Export Execution
     document.querySelector<HTMLButtonElement>('[data-wb-tab="auto"]')?.click()
+    const exportPreset = document.querySelector<HTMLSelectElement>('#wb-export-preset')!
+    exportPreset.value = 'standalone-player'
+    exportPreset.dispatchEvent(new Event('change'))
     document.querySelector<HTMLButtonElement>('#wb-inspect-export')?.click()
     expect(document.querySelector('.m2m-wb-log')?.textContent).toContain('standalone-player inspection READY')
   })

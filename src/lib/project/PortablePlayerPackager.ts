@@ -1,5 +1,4 @@
 import JSZip from 'jszip'
-import compiledPlayerRuntime from '../../player/player-runtime.bundle.js?raw'
 import {
   MOTION_PROJECT_SCHEMA_VERSION,
   MOTION_RUNTIME_VERSION,
@@ -62,12 +61,13 @@ export class PortablePlayerPackager {
       fixedTickHz: 60,
       requiresStaticServer: true,
       recommendedLaunchCommands: [
+        'python launch-player.py',
         'npx serve .',
         'python -m http.server 8080'
       ]
     }
 
-    const runtimeScript = options?.playerRuntimeScriptOverride ?? compiledPlayerRuntime
+    const runtimeScript = options?.playerRuntimeScriptOverride ?? (await import('../../player/player-runtime.bundle.js?raw')).default
 
     const zip = new JSZip()
     zip.file('runtime-config.json', JSON.stringify(config, null, 2))
@@ -76,6 +76,22 @@ export class PortablePlayerPackager {
     zip.file('index.html', this.build_player_html(config))
     zip.file('player-runtime.js', runtimeScript)
     zip.file('README-PLAYER.txt', this.build_readme(config))
+    zip.file('launch-player.py', `from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import threading
+import webbrowser
+
+handler = partial(SimpleHTTPRequestHandler, directory=Path(__file__).resolve().parent)
+with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"Open {url} if the browser does not launch. Press Ctrl+C to stop.", flush=True)
+    threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+`)
 
     if (options?.assetBlobs !== undefined) {
       for (const [assetPath, bytes] of options.assetBlobs.entries()) {
@@ -135,6 +151,7 @@ export class PortablePlayerPackager {
       'IMPORTANT: Serve this directory over HTTP (do not double-click index.html via file://),',
       'so browsers allow fetch() and ES module/GLB asset loading.',
       '',
+      'Extract the ZIP. Run launch-player.py with Python 3 to open the demo in your browser.',
       'Quick launch commands:',
       ...config.recommendedLaunchCommands.map((cmd) => `  - ${cmd}`),
       '',

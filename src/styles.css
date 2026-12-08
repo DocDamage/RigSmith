@@ -1307,6 +1307,10 @@ div.modal-dialog-body p.survey-thank-you {
   pointer-events: none;
 }
 .m2m-busy-indicator[hidden] { display: none; }
+.m2m-busy-cancel {
+  pointer-events: auto;
+  min-height: 24px;
+}
 .m2m-busy-spinner {
   width: 0.9rem;
   height: 0.9rem;

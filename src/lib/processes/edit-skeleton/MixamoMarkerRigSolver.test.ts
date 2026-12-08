@@ -73,9 +73,12 @@ describe('MixamoMarkerRigSolver', () => {
     expect(markers.wrist_l.x).toBeCloseTo(-markers.wrist_r.x, 5)
     expect(markers.knee_l.x).toBeCloseTo(-markers.knee_r.x, 5)
     expect(markers.knee_l.y).toBeLessThan(markers.groin.y)
+    expect(markers.ankle_l.x).toBeCloseTo(-markers.ankle_r.x, 5)
+    expect(markers.ankle_l.y).toBeLessThan(markers.knee_l.y)
+    expect(bounds.containsPoint(markers.ankle_l)).toBe(true)
   })
 
-  it('positions elbow, wrist, knee, and finger bones to match placed A-pose markers', () => {
+  it('positions elbows, wrists, knees, ankles and fingers to match placed A-pose markers', () => {
     const skeleton = build_human_test_skeleton()
     const bounds = new Box3(new Vector3(-0.7, 0, -0.2), new Vector3(0.7, 2.2, 0.2))
     const markers = {
@@ -86,7 +89,9 @@ describe('MixamoMarkerRigSolver', () => {
       wrist_l: new Vector3(0.58, 1.08, 0.04),
       wrist_r: new Vector3(-0.58, 1.08, 0.04),
       knee_l: new Vector3(0.14, 0.56, 0.02),
-      knee_r: new Vector3(-0.14, 0.56, 0.02)
+      knee_r: new Vector3(-0.14, 0.56, 0.02),
+      ankle_l: new Vector3(0.20, 0.14, -0.04),
+      ankle_r: new Vector3(-0.18, 0.09, 0.08)
     }
 
     MixamoMarkerRigSolver.apply_markers_to_skeleton(skeleton, markers, bounds)
@@ -103,7 +108,15 @@ describe('MixamoMarkerRigSolver', () => {
     expect(world_pos('hand_r').distanceTo(markers.wrist_r)).toBeLessThan(0.01)
     expect(world_pos('calf_l').distanceTo(markers.knee_l)).toBeLessThan(0.01)
     expect(world_pos('calf_r').distanceTo(markers.knee_r)).toBeLessThan(0.01)
+    expect(world_pos('foot_l').distanceTo(markers.ankle_l)).toBeLessThan(1e-7)
+    expect(world_pos('foot_r').distanceTo(markers.ankle_r)).toBeLessThan(1e-7)
+    expect(world_pos('ball_l').x).toBeCloseTo(markers.ankle_l.x)
+    expect(world_pos('ball_r').x).toBeCloseTo(markers.ankle_r.x)
+    expect(world_pos('ball_l').y - world_pos('ball_r').y).toBeCloseTo(markers.ankle_l.y - markers.ankle_r.y)
     expect(world_pos('head_leaf').y).toBeGreaterThan(2.0)
+    const recovered = MixamoMarkerRigSolver.landmarks_from_torso(world_pos('neck_01'), world_pos('pelvis'), bounds)
+    expect(recovered.chin.distanceTo(markers.chin)).toBeLessThan(1e-7)
+    expect(recovered.groin.distanceTo(markers.groin)).toBeLessThan(1e-7)
 
     // Finger tip should extend past the wrist along the forearm direction (down & outward for A-pose)
     const hand_l = world_pos('hand_l')

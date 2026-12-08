@@ -224,8 +224,10 @@ export class BoneChainResolver {
     let target_index: number = 0
     let current: BoneMetadata | undefined =
       terminal.parent_name !== null ? metadata_of.get(terminal.parent_name) : undefined
+    const visited = new Set([terminal.name])
 
-    while (current !== undefined && target_index < targets.length) {
+    while (current !== undefined && target_index < targets.length && !visited.has(current.name)) {
+      visited.add(current.name)
       // stepping outside the limb (into the spine, or across the midline) ends the walk
       if (current.side !== terminal.side) break
 
