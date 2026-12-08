@@ -94,8 +94,10 @@ export class ModelCleanupUtility {
 
     // calculate all the loaded mesh data
     buffer_geometry.forEach((geometry) => {
-      triangle_count += geometry.attributes.position.count / 3
-      vertex_count += geometry.attributes.position.count
+      const position = geometry.getAttribute('position')
+      const triangleElements = geometry.getIndex()?.count ?? position?.count ?? 0
+      triangle_count += Math.floor(triangleElements / 3)
+      vertex_count += position?.count ?? 0
     })
 
     return { vertex_count, triangle_count, objects_count: buffer_geometry.length }
