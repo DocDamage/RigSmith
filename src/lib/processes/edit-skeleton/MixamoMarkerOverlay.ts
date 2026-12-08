@@ -48,6 +48,7 @@ export class MixamoMarkerOverlay {
   private mesh_root: Object3D | null = null
   private drag: MarkerDrag | null = null
   private selected_key: MarkerKey | null = null
+  private hovered_key: MarkerKey | null = null
   private symmetry_enabled: boolean = true
   private visible: boolean = false
   private orbit_controls: OrbitControls | undefined
@@ -126,6 +127,7 @@ export class MixamoMarkerOverlay {
   public clear_markers (): void {
     this.end_drag()
     this.selected_key = null
+    this.hovered_key = null
     this.markers = null
   }
 
@@ -197,7 +199,10 @@ export class MixamoMarkerOverlay {
   }
 
   public set_visible (visible: boolean): void {
-    if (!visible) this.end_drag()
+    if (!visible) {
+      this.end_drag()
+      this.hovered_key = null
+    }
     this.visible = visible
     this.container.hidden = !visible
     if (visible) {
@@ -209,9 +214,10 @@ export class MixamoMarkerOverlay {
     return this.visible
   }
 
-  public selected_client_position (): Vector2 | null {
-    if (!this.visible || this.markers === null || this.selected_key === null) return null
-    return project_joint_to_client(this.markers[this.selected_key], this.camera, this.canvas.getBoundingClientRect())
+  public magnifier_target (): Vector2 | null {
+    const key = this.drag?.key ?? this.hovered_key ?? this.selected_key
+    if (!this.visible || this.markers === null || key === null) return null
+    return project_joint_to_client(this.markers[key], this.camera, this.canvas.getBoundingClientRect())
   }
 
   public update_screen_positions (): void {
@@ -244,6 +250,12 @@ export class MixamoMarkerOverlay {
       pin.style.setProperty('--mx-marker-color', desc.color)
       pin.setAttribute('aria-label', `Move ${desc.label} marker`)
       pin.innerHTML = '<span class="mx-marker-ring"><span class="mx-marker-dot"></span></span>'
+      pin.addEventListener('pointerenter', (event) => {
+        if (event.pointerType !== 'touch') this.hovered_key = desc.key
+      })
+      pin.addEventListener('pointerleave', () => {
+        if (this.hovered_key === desc.key) this.hovered_key = null
+      })
       pin.addEventListener('focus', () => { this.selected_key = desc.key })
       pin.addEventListener('keydown', (event) => this.nudge_marker(event, desc.key))
       pin.addEventListener('lostpointercapture', (event) => {

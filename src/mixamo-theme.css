@@ -1684,7 +1684,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
   overflow: hidden;
 }
 
-.mx-marker-pin {
+.mx-marker-overlay .mx-marker-pin {
   position: absolute;
   transform: translate(-50%, -50%);
   pointer-events: auto;
@@ -1700,6 +1700,7 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
   margin: 0 !important;
   cursor: grab;
   touch-action: none;
+  transition: none;
 }
 
 .mx-marker-pin.is-dragging {
@@ -1717,12 +1718,11 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.12s ease;
 }
 
 .mx-marker-pin:hover .mx-marker-ring,
 .mx-marker-pin.is-dragging .mx-marker-ring {
-  transform: scale(1.18);
+  background: rgba(15, 16, 20, 0.85);
 }
 
 .mx-marker-dot {
@@ -1747,10 +1747,8 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
 
 .mx-joint-magnifier {
   position: absolute;
-  right: 14px;
-  bottom: 14px;
   z-index: 17;
-  width: min(160px, 36%);
+  width: min(108px, 30%);
   aspect-ratio: 1;
   border: 1px solid var(--mx-text-muted);
   border-radius: 6px;
@@ -1758,11 +1756,6 @@ body:not(.mx-pro-mode) .anim-row-checkbox {
   background: var(--mx-viewport-bg);
   box-shadow: 0 4px 18px #0008;
   pointer-events: none;
-}
-
-.mx-joint-magnifier.at-left {
-  right: auto;
-  left: 14px;
 }
 
 .mx-joint-magnifier canvas {

@@ -27,8 +27,7 @@ export class JointMagnifier {
     }
 
     this.frame.hidden = false
-    const viewport = this.viewport.getBoundingClientRect()
-    this.frame.classList.toggle('at-left', target.x > viewport.right - this.frame.offsetWidth - 32)
+    this.position_window(target)
     const now = performance.now()
     if (now - this.last_draw < 32) return
     this.last_draw = now
@@ -41,5 +40,29 @@ export class JointMagnifier {
     const y = (target.y - rect.top - crop / 2) * scale_y
     this.context.clearRect(0, 0, size, size)
     this.context.drawImage(source, x, y, crop * scale_x, crop * scale_y, 0, 0, size, size)
+  }
+
+  private position_window (target: Vector2): void {
+    const viewport = this.viewport.getBoundingClientRect()
+    const width = this.frame.offsetWidth
+    const height = this.frame.offsetHeight
+    const x = target.x - viewport.left
+    const y = target.y - viewport.top
+    const gap = 18
+    const padding = 8
+    const max_left = viewport.width - width - padding
+    const max_top = viewport.height - height - padding
+
+    let left = x + gap
+    let top = y - height / 2
+    if (left > max_left) {
+      left = x - gap - width
+      if (left < padding) {
+        left = x - width / 2
+        top = y + gap <= max_top ? y + gap : y - gap - height
+      }
+    }
+    this.frame.style.left = `${Math.max(padding, Math.min(left, max_left))}px`
+    this.frame.style.top = `${Math.max(padding, Math.min(top, max_top))}px`
   }
 }

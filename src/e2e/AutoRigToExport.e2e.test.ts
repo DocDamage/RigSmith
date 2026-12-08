@@ -272,17 +272,24 @@ describe('Auto-Rigger to export, end to end', () => {
       const x = dot.x + dot.width / 2 + 5
       const y = dot.y + dot.height / 2 + 3
       await page.mouse.move(x, y)
-      await page.mouse.down()
       const magnifier = page.locator('#mx-joint-magnifier')
       await magnifier.waitFor({ state: 'visible' })
+      expect(await knee.locator('.mx-marker-dot').boundingBox()).toEqual(dot)
+      const magnifier_box = await magnifier.boundingBox()
+      if (magnifier_box === null) throw new Error('Joint magnifier is not visible')
+      expect(magnifier_box.width).toBeLessThanOrEqual(110)
+      expect(magnifier_box.x - (overlay.x + start.x)).toBeCloseTo(18, 0)
       await expect.poll(() => magnifier.locator('canvas').evaluate((element: HTMLCanvasElement) =>
         element.getContext('2d')?.getImageData(0, 0, element.width, element.height).data.some((value, index) => index % 4 === 3 && value > 0)
       )).toBe(true)
+      await page.mouse.down()
+      expect(await knee.locator('.mx-marker-dot').boundingBox()).toEqual(dot)
       expect(marker_distance(await marker_position(knee), start)).toBeLessThan(1)
       await page.mouse.move(x + 32, y - 18, { steps: 3 })
       await page.mouse.up()
       const destination = { x: start.x + 32, y: start.y - 18 }
       await expect.poll(async () => marker_distance(await marker_position(knee), destination)).toBeLessThan(1.5)
+      await expect.poll(async () => (await magnifier.boundingBox())?.x).toBeCloseTo(magnifier_box.x + 32, 0)
       const moved = await marker_position(knee)
       await knee.press('ArrowRight')
       await expect.poll(async () => (await marker_position(knee)).x - moved.x).toBeCloseTo(1, 1)

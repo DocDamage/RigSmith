@@ -218,7 +218,7 @@ export class Mesh2MotionEngine {
       if (this.process_step === ProcessStep.EditSkeleton && magnifier_toggle?.checked === true &&
         !this.edit_skeleton_step.is_weight_painting_enabled()) {
         if (this.is_mixamo_marker_mode_active()) {
-          target = this.mixamo_marker_overlay?.selected_client_position() ?? null
+          target = this.mixamo_marker_overlay?.magnifier_target() ?? null
         } else {
           const selected = this.edit_skeleton_step.get_currently_selected_bone()
           if (selected !== null) {
