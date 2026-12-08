@@ -9,12 +9,13 @@ export interface MixamoMarkers {
   elbow_r: Vector3
   knee_l: Vector3
   knee_r: Vector3
+  ankle_l: Vector3
+  ankle_r: Vector3
 }
 
 /**
- * Maps Mixamo's 5 anatomical landmarks (Chin, Wrists, Elbows, Knees, Groin)
- * onto Mesh2Motion's Human skeleton hierarchy, positioning every bone in
- * world space and aligning bone rotations to match the character's pose.
+ * Fits Mesh2Motion's Human skeleton to the placed landmarks in world space
+ * and aligns bone rotations to match the character's pose.
  */
 export class MixamoMarkerRigSolver {
   /** Recover the landmarks from the fitted joints when returning from the 3D editor. */
@@ -41,6 +42,7 @@ export class MixamoMarkerRigSolver {
     const arm_half_span = Math.max(w * 0.41, h * 0.34)
     const elbow_half_span = Math.max(w * 0.26, h * 0.20)
     const knee_x = Math.max(w * 0.085, h * 0.065)
+    const ankle_y = min_y + h * 0.045
 
     return {
       chin: new Vector3(center.x, min_y + h * 0.83, center.z + size.z * 0.06),
@@ -50,7 +52,9 @@ export class MixamoMarkerRigSolver {
       elbow_l: new Vector3(center.x + elbow_half_span, min_y + h * 0.78, center.z - size.z * 0.02),
       elbow_r: new Vector3(center.x - elbow_half_span, min_y + h * 0.78, center.z - size.z * 0.02),
       knee_l: new Vector3(center.x + knee_x, min_y + h * 0.27, center.z + size.z * 0.03),
-      knee_r: new Vector3(center.x - knee_x, min_y + h * 0.27, center.z + size.z * 0.03)
+      knee_r: new Vector3(center.x - knee_x, min_y + h * 0.27, center.z + size.z * 0.03),
+      ankle_l: new Vector3(center.x + knee_x, ankle_y, center.z),
+      ankle_r: new Vector3(center.x - knee_x, ankle_y, center.z)
     }
   }
 
@@ -276,14 +280,13 @@ export class MixamoMarkerRigSolver {
     apply_arm('r', markers.elbow_r, markers.wrist_r)
 
     // Legs
-    const rest_pelvis = rest_world_pos.get('pelvis')
     const rest_foot_z = rest_world_pos.get('foot_l')?.z ?? 0
     const rest_ball_z = rest_world_pos.get('ball_l')?.z ?? 0.14
     const rest_ball_leaf_z = rest_world_pos.get('ball_leaf_l')?.z ?? 0.22
     const rest_height = Math.max((rest_world_pos.get('head_leaf')?.y ?? 1.7) - (rest_world_pos.get('ball_l')?.y ?? 0), 0.2)
     const foot_len_scale = char_height / rest_height
 
-    const apply_leg = (side: 'l' | 'r', knee: Vector3): void => {
+    const apply_leg = (side: 'l' | 'r', knee: Vector3, ankle: Vector3): void => {
       const sign = side === 'l' ? 1 : -1
       const hip_offset_x = Math.max(Math.abs(knee.x - pelvis_pos.x) * 0.88, char_height * 0.045)
       const thigh_pos = new Vector3(
@@ -291,25 +294,22 @@ export class MixamoMarkerRigSolver {
         pelvis_pos.y - torso_height * 0.04,
         pelvis_pos.z
       )
-      const ankle_y = mesh_bounds.min.y + char_height * 0.045
-      const ball_y = mesh_bounds.min.y + char_height * 0.01
-      const foot_z_offset = (rest_pelvis !== undefined ? rest_foot_z - rest_pelvis.z : -0.02) * foot_len_scale
+      const ball_y = ankle.y - char_height * 0.035
       const ball_z_offset = (rest_ball_z - rest_foot_z) * foot_len_scale
       const leaf_z_offset = (rest_ball_leaf_z - rest_ball_z) * foot_len_scale
 
-      const foot_pos = new Vector3(knee.x, ankle_y, knee.z + foot_z_offset * 0.5)
-      const ball_pos = new Vector3(knee.x, ball_y, foot_pos.z + Math.max(ball_z_offset, char_height * 0.06))
-      const ball_leaf_pos = new Vector3(knee.x, ball_y, ball_pos.z + Math.max(leaf_z_offset, char_height * 0.04))
+      const ball_pos = new Vector3(ankle.x, ball_y, ankle.z + Math.max(ball_z_offset, char_height * 0.06))
+      const ball_leaf_pos = new Vector3(ankle.x, ball_y, ball_pos.z + Math.max(leaf_z_offset, char_height * 0.04))
 
       targets.set(`thigh_${side}`, thigh_pos)
       targets.set(`calf_${side}`, knee.clone())
-      targets.set(`foot_${side}`, foot_pos)
+      targets.set(`foot_${side}`, ankle.clone())
       targets.set(`ball_${side}`, ball_pos)
       targets.set(`ball_leaf_${side}`, ball_leaf_pos)
     }
 
-    apply_leg('l', markers.knee_l)
-    apply_leg('r', markers.knee_r)
+    apply_leg('l', markers.knee_l, markers.ankle_l)
+    apply_leg('r', markers.knee_r, markers.ankle_r)
 
     return targets
   }

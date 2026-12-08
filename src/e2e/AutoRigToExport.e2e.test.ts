@@ -57,18 +57,18 @@ function marker_distance (a: { x: number, y: number }, b: { x: number, y: number
   return Math.hypot(a.x - b.x, a.y - b.y)
 }
 
-async function saved_knee_position (page: Page): Promise<number[] | null> {
-  return await page.evaluate(async () => await new Promise<number[] | null>((resolve, reject) => {
+async function saved_marker_position (page: Page, key: string): Promise<number[] | null> {
+  return await page.evaluate(async (markerKey) => await new Promise<number[] | null>((resolve, reject) => {
     const open = indexedDB.open('mesh2motion-rig-session')
     open.onerror = () => { reject(open.error) }
     open.onsuccess = () => {
       const db = open.result
       const request = db.transaction('records').objectStore('records').get('rig')
-      request.onsuccess = () => { resolve(request.result?.markers?.knee_l ?? null) }
+      request.onsuccess = () => { resolve(request.result?.markers?.[markerKey] ?? null) }
       request.onerror = () => { reject(request.error) }
       db.close()
     }
-  }))
+  }), key)
 }
 
 describe('Auto-Rigger to export, end to end', () => {
@@ -262,8 +262,8 @@ describe('Auto-Rigger to export, end to end', () => {
       await knee.waitFor({ state: 'visible' })
       const start = await marker_position(knee)
       expect(await knee.textContent()).toBe('')
-      await expect.poll(() => saved_knee_position(page)).not.toBeNull()
-      const original_knee = await saved_knee_position(page)
+      await expect.poll(() => saved_marker_position(page, 'knee_l')).not.toBeNull()
+      const original_knee = await saved_marker_position(page, 'knee_l')
       const dot = await knee.locator('.mx-marker-dot').boundingBox()
       const overlay = await page.locator('#mx-marker-overlay').boundingBox()
       if (dot === null || overlay === null) throw new Error('Joint point is not visible')
@@ -298,12 +298,57 @@ describe('Auto-Rigger to export, end to end', () => {
       await page.keyboard.press('Control+Shift+Z')
       expect(await page.locator('#mx-marker-undo').isEnabled()).toBe(true)
       await expect.poll(async () => marker_distance(await marker_position(knee), moved)).toBeLessThan(2)
-      await expect.poll(() => saved_knee_position(page), { timeout: STEP_TIMEOUT_MS }).not.toEqual(original_knee)
+      await expect.poll(() => saved_marker_position(page, 'knee_l'), { timeout: STEP_TIMEOUT_MS }).not.toEqual(original_knee)
 
+      const ankle = page.getByRole('button', { name: 'Move Ankle L marker' })
+      const other_ankle = page.getByRole('button', { name: 'Move Ankle R marker' })
+      await ankle.waitFor()
+      await other_ankle.waitFor()
+      expect(await ankle.textContent()).toBe('')
+      const ankle_start = await marker_position(ankle)
+      const other_ankle_start = await marker_position(other_ankle)
+      expect(ankle_start.y).toBeGreaterThan(moved.y)
+      const original_ankle = await saved_marker_position(page, 'ankle_l')
+      expect(original_ankle).not.toBeNull()
+      await ankle.press('Shift+ArrowUp')
+      await expect.poll(async () => ankle_start.y - (await marker_position(ankle)).y).toBeCloseTo(5, 1)
+      await expect.poll(async () => other_ankle_start.y - (await marker_position(other_ankle)).y).toBeCloseTo(5, 1)
+      const moved_ankle = await marker_position(ankle)
+      const moved_other_ankle = await marker_position(other_ankle)
+      await expect.poll(() => saved_marker_position(page, 'ankle_l'), { timeout: STEP_TIMEOUT_MS }).not.toEqual(original_ankle)
+
+      // Older drafts saved the foot bones without saving ankle marker positions.
+      await page.evaluate(async () => await new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('mesh2motion-rig-session')
+        open.onerror = () => { reject(open.error) }
+        open.onsuccess = () => {
+          const db = open.result
+          const transaction = db.transaction('records', 'readwrite')
+          transaction.oncomplete = () => {
+            db.close()
+            resolve()
+          }
+          transaction.onerror = () => {
+            db.close()
+            reject(transaction.error)
+          }
+          const records = transaction.objectStore('records')
+          const request = records.get('rig')
+          request.onsuccess = () => {
+            const rig = request.result
+            delete rig.markers.ankle_l
+            delete rig.markers.ankle_r
+            records.put(rig, 'rig')
+          }
+        }
+      }))
+      expect(await saved_marker_position(page, 'ankle_l')).toBeNull()
       await page.reload()
       await click_when_visible(page, '.m2m-restore-banner-resume')
       await knee.waitFor({ state: 'visible' })
       await expect.poll(async () => marker_distance(await marker_position(knee), moved)).toBeLessThan(2)
+      await expect.poll(async () => marker_distance(await marker_position(ankle), moved_ankle)).toBeLessThan(2)
+      await expect.poll(async () => marker_distance(await marker_position(other_ankle), moved_other_ankle)).toBeLessThan(2)
 
       const mode = page.getByRole('switch', { name: 'Pro Mode' })
       await mode.focus()
@@ -314,6 +359,7 @@ describe('Auto-Rigger to export, end to end', () => {
       await page.keyboard.press('Space')
       expect(await mode.isChecked()).toBe(false)
       expect(await mode.evaluate((control) => document.activeElement === control)).toBe(true)
+      await expect.poll(async () => marker_distance(await marker_position(ankle), moved_ankle)).toBeLessThan(2)
 
       await click_when_visible(page, '#mx-marker-next')
       await expect.poll(() => page.locator('#mx-setup-result').textContent(), { timeout: STEP_TIMEOUT_MS }).toMatch(/Ready for motion review|Rig needs review/)

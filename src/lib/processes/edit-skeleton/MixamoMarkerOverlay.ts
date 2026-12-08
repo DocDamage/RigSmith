@@ -20,6 +20,8 @@ const MARKER_DESCRIPTORS: MarkerDescriptor[] = [
   { key: 'elbow_r', label: 'Elbow R', color: '#eab308', pair: 'elbow_l' },
   { key: 'knee_l', label: 'Knee L', color: '#a855f7', pair: 'knee_r' },
   { key: 'knee_r', label: 'Knee R', color: '#a855f7', pair: 'knee_l' },
+  { key: 'ankle_l', label: 'Ankle L', color: '#22d3ee', pair: 'ankle_r' },
+  { key: 'ankle_r', label: 'Ankle R', color: '#22d3ee', pair: 'ankle_l' },
   { key: 'groin', label: 'Groin', color: '#e85a34' }
 ]
 
@@ -146,6 +148,8 @@ export class MixamoMarkerOverlay {
     const elbow_r = get_pos('lowerarm_r')
     const knee_l = get_pos('calf_l')
     const knee_r = get_pos('calf_r')
+    const ankle_l = get_pos('foot_l')
+    const ankle_r = get_pos('foot_r')
 
     if (neck !== null && pelvis !== null) {
       const landmarks = MixamoMarkerRigSolver.landmarks_from_torso(neck, pelvis, this.mesh_bounds)
@@ -158,6 +162,8 @@ export class MixamoMarkerOverlay {
     if (elbow_r !== null) this.markers.elbow_r.copy(elbow_r)
     if (knee_l !== null) this.markers.knee_l.copy(knee_l)
     if (knee_r !== null) this.markers.knee_r.copy(knee_r)
+    if (ankle_l !== null) this.markers.ankle_l.copy(ankle_l)
+    if (ankle_r !== null) this.markers.ankle_r.copy(ankle_r)
 
     this.update_screen_positions()
   }
